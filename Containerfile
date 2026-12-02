@@ -33,7 +33,7 @@ ENV GOFLAGS=-buildvcs=false
 # The build passes -X main.version=<package.json version>, the same ldflag its
 # Makefile release target uses, so `aid version` reports the plugin version.
 # renovate: repo=danweinerdev/ai-devtools branch=main
-ARG AI_DEVTOOLS_REF=abba5934875176cdc895d9d2ec520b7e276f18f3
+ARG AI_DEVTOOLS_REF=fe13c037a464bb2c3a5746c97d71be646be7d63d
 RUN set -eux; \
     git clone --filter=blob:none --no-tags \
         https://github.com/danweinerdev/ai-devtools.git /tmp/ai-devtools; \
