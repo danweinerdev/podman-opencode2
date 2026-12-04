@@ -27,6 +27,18 @@
       ],
       "datasourceTemplate": "npm",
       "depNameTemplate": "@opencode/cli"
+    },
+    {
+      "description": "The Claude Code CLI version: ARG CLAUDE_CODE_VERSION in the Containerfile, its only pin",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^Containerfile$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\nARG CLAUDE_CODE_VERSION=(?<currentValue>\\S+)"
+      ],
+      "datasourceTemplate": "npm",
+      "depNameTemplate": "@anthropic-ai/claude-code"
     }
   ],
   "packageRules": [

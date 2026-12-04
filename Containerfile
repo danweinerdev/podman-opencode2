@@ -1,6 +1,6 @@
 # Containerfile — OpenCode2 container: a Fedora 44 runtime for the OpenCode2 CLI
-# with the code-graph / debug / search MCP servers and the ai-devtools `aid`
-# CLI + plugin baked in.
+# with the code-graph / debug / search MCP servers, the ai-devtools `aid`
+# CLI + plugin, and the Claude Code CLI baked in.
 #
 # Multi-stage build. Only compiled binaries and plugin/skill assets are carried
 # into the final image; every Go/Rust/Cargo toolchain lives in throwaway
@@ -8,6 +8,7 @@
 #
 # Final-image layout:
 #   /opt/mcp/bin/<code-graph-mcp|debug-mcp|search-mcp|aid>  MCP + aid binaries (on PATH)
+#   /usr/local/bin/claude                                   Claude Code CLI (on PATH)
 #   /opt/opencode/plugins/<code-graph|debug|search>         OpenCode skills/plugin assets
 #   /opt/opencode/plugins/ai-devtools                       aid plugin (agents, skills, TUI)
 #   /opt/opencode/plugins/sandbox/skills                    sandbox skills
@@ -135,6 +136,8 @@ ARG USER_GID=1000
 ARG USERNAME=dev
 # renovate: datasource=npm depName=@opencode/cli
 ARG OPENCODE2_VERSION=2.4.4
+# renovate: datasource=npm depName=@anthropic-ai/claude-code
+ARG CLAUDE_CODE_VERSION=2.1.335
 # This opaque cache key records only the launcher-validated host catalog's
 # digest. The catalog bytes are never available to the image build.
 ARG LOCAL_PROVIDERS_SHA256=absent
@@ -173,6 +176,30 @@ RUN set -eux; \
     node "$(npm root -g)/@opencode/cli/postinstall.mjs"; \
     [ "$(opencode2 --version)" = "opencode v${OPENCODE2_VERSION}" ]; \
     rm -rf /tmp/opencode
+
+# Claude Code CLI, the pinned native standalone binary (no Node at runtime).
+# This inlines the official install.sh flow for one fixed version: fetch that
+# release's manifest and verify the binary against its published SHA256 before
+# trusting it, then verify the binary reports the pinned version. The npm
+# package of the same version is what Renovate tracks; the binary itself comes
+# from the release bucket the installer uses. Auto-update is disabled below, so
+# the CLI changes only with this pin.
+RUN set -eux; \
+    base_url="https://downloads.claude.ai/claude-code-releases"; \
+    case "$(uname -m)" in \
+        x86_64|amd64) platform="linux-x64" ;; \
+        aarch64|arm64) platform="linux-arm64" ;; \
+        *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    checksum="$(curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors \
+        "${base_url}/${CLAUDE_CODE_VERSION}/manifest.json" \
+        | jq -r ".platforms[\"${platform}\"].checksum // empty")"; \
+    [ "${#checksum}" -eq 64 ]; \
+    curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors -o /usr/local/bin/claude \
+        "${base_url}/${CLAUDE_CODE_VERSION}/${platform}/claude"; \
+    echo "${checksum}  /usr/local/bin/claude" | sha256sum -c -; \
+    chmod 0755 /usr/local/bin/claude; \
+    [ "$(claude --version)" = "${CLAUDE_CODE_VERSION} (Claude Code)" ]
 
 # Create an unprivileged user whose UID/GID match the host caller so
 # bind-mounted workspace files keep correct ownership under --userns=keep-id.
@@ -330,6 +357,7 @@ ENV OPENCODE_CONFIG=/etc/opencode/container-config.json \
     XDG_CONFIG_HOME=/opt/opencode/config \
     OPENCODE_DISABLE_PROJECT_CONFIG=1 \
     OPENCODE_DISABLE_AUTOUPDATE=1 \
+    DISABLE_AUTOUPDATER=1 \
     PATH=/opt/mcp/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # Changing the host catalog changes this metadata layer when a sandbox image is
