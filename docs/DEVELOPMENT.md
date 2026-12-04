@@ -78,7 +78,8 @@ a `podman` symlink to `podman-remote`.
 
 The base image uses separate Go and Rust builder stages for ai-devtools and the
 MCP servers, keeping those build toolchains out of the runtime. The final Fedora
-image includes the pinned OpenCode2 CLI, Node, LLDB, and runtime utilities.
+image includes the pinned OpenCode2 and Claude Code CLIs, Node, LLDB, and
+runtime utilities.
 See [Containerfile](../Containerfile) for dependency versions and source refs.
 
 ## Runtime layout
@@ -86,6 +87,7 @@ See [Containerfile](../Containerfile) for dependency versions and source refs.
 | Path | Contents |
 | --- | --- |
 | `/opt/mcp/bin/` | `code-graph-mcp`, `debug-mcp`, `search-mcp`, and `aid`, all on `PATH` |
+| `/usr/local/bin/claude` | The pinned Claude Code CLI (auto-update disabled) |
 | `/opt/opencode/plugins/` | code-graph, debug, search, the ai-devtools plugin, and the sandbox skills |
 | `/opt/opencode/sandbox/` | Launcher and sandbox setup templates |
 | `/opt/opencode/config/opencode/agent/` | Root-owned agent directory; the ai-devtools plugin registers its agents at load time |

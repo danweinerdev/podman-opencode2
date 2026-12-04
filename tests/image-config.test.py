@@ -157,6 +157,43 @@ def check_opencode2_version(source: str, example: object, sandbox_config: object
             )
 
 
+def check_claude_code_version(source: str, example: object, sandbox_config: object) -> None:
+    match = re.search(r"^ARG\s+CLAUDE_CODE_VERSION=(\S+)\s*$", source, re.MULTILINE)
+    if match is None:
+        fail("Containerfile does not declare ARG CLAUDE_CODE_VERSION")
+    version = match.group(1)
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        fail(f"CLAUDE_CODE_VERSION must be an exact x.y.z release, got {version!r}")
+
+    assertion = re.search(
+        r'"\$\(claude --version\)"\s*=\s*"([^"]*) \(Claude Code\)"', source
+    )
+    if assertion is None:
+        fail("Containerfile has no claude --version assertion")
+    asserted = assertion.group(1)
+    if asserted != "${CLAUDE_CODE_VERSION}" and asserted != version:
+        fail(
+            f"claude --version assertion {asserted!r} does not match "
+            f"CLAUDE_CODE_VERSION {version!r}"
+        )
+
+    # The ARG is the only pin (Renovate updates it), and the image disables the
+    # CLI's self-update so the pin is what runs.
+    if not re.search(r"^\s*DISABLE_AUTOUPDATER=1\b", source, re.MULTILINE):
+        fail("Containerfile does not set DISABLE_AUTOUPDATER=1")
+    for name, config in (("examples/opencode-sandbox.json.example", example),
+                         (".opencode-sandbox.json", sandbox_config)):
+        if not isinstance(config, dict):
+            fail(f"{name} must be a JSON object")
+        build = config.get("build")
+        args = build.get("args") if isinstance(build, dict) else None
+        if isinstance(args, dict) and "CLAUDE_CODE_VERSION" in args:
+            fail(
+                f"{name} overrides CLAUDE_CODE_VERSION; the Containerfile ARG "
+                f"is the single pin"
+            )
+
+
 def check_ai_devtools_ref(source: str) -> None:
     match = re.search(r"^ARG\s+AI_DEVTOOLS_REF=(\S+)\s*$", source, re.MULTILINE)
     if match is None:
@@ -444,6 +481,7 @@ def main() -> None:
     check_plugins(config)
     check_skill_copy_destinations(config, source)
     check_opencode2_version(source, example, load_json(SANDBOX_CONFIG_PATH))
+    check_claude_code_version(source, example, load_json(SANDBOX_CONFIG_PATH))
     check_ai_devtools_ref(source)
     check_singular_plugin(config)
     check_mcp_servers(config)
