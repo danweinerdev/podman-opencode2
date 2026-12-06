@@ -30,9 +30,9 @@ adapt its secret selections and volume name before using it.
 | `workspace` | Directory to mount; defaults to the launch directory. |
 | `workdir` | Starting directory inside the workspace. Relative paths are supported. |
 | `containers` | Container-engine access: `"nested"` (the default; a rootless engine inside the sandbox), `"host"` (mount the host's Podman/Docker socket), or `false` (no engine). `true` is an alias for `"nested"`. See [container access](#container-access). |
-| `mounts` | Extra mounts with `source` and optional `target`. A relative source resolves against the workspace; an omitted target mirrors the absolute source path. A target may not shadow a baked config/plugin path or a container system path; see [environment boundaries](#environment-boundaries). |
+| `mounts` | Extra mounts with `source`, optional `target`, and optional boolean `create`. A relative source resolves against the workspace; an omitted target mirrors the absolute source path. `source` and a string `target` expand `${NAME}` and `${NAME:-fallback}` from the launcher's environment; `$$` is a literal `$`, and an unset variable without a fallback stops the launch. `"create": true` makes a missing source directory, with parents, once the entry passes every check. A target may not shadow a baked config/plugin path or a container system path; see [environment boundaries](#environment-boundaries). |
 | `env.pass` | Host variable names to forward when set. |
-| `env.set` | Literal environment values. |
+| `env.set` | Literal environment values. Values expand `${NAME}` and `${NAME:-fallback}` from the launcher's environment; `$$` is a literal `$`, and an unset variable without a fallback stops the launch. Names are never expanded. |
 | `provider_secrets` | Keys this project can use; see [credentials](CREDENTIALS.md). |
 | `persistence.data_volume` | Override the project's saved-state volume. An empty string disables persistence. |
 | `persistence.seed_credentials` | When `true`, copy all host OpenCode credentials into the project volume once, when that volume holds none yet. Defaults to `false`; a non-boolean value is rejected. Ignored with a notice when `persistence.data_volume` is empty. See [saved logins](CREDENTIALS.md#saved-logins). |
@@ -51,6 +51,40 @@ see [model routing](SETUP.md#model-routing). The global file's `guards` and
 `sensitive` rules are not a sandbox boundary: an in-container agent can write
 `.opencode/aid.json` in the workspace, which aid prefers over the read-only
 global file.
+
+### Host variables and created mounts
+
+`mounts[].source`, a string `mounts[].target`, and each `env.set` value expand
+`${NAME}` and `${NAME:-fallback}` from the launcher's environment. A fallback is
+literal text, applied when `NAME` is unset or empty; `$$` is a literal `$`. A
+`$` that starts no well-formed `${...}` stops the launch, and so does an unset
+variable with no fallback:
+
+```text
+opencode-container: mounts[0].source: ${ARK_CACHE_DIR} is not set
+```
+
+Expansion runs before the path is resolved, so a relative result still resolves
+against the workspace and every existing boundary check applies to it unchanged.
+Environment names and `env.pass` are never expanded.
+
+```json
+{
+  "mounts": [
+    {
+      "source": "${ARK_CACHE_DIR:-cache/ark}",
+      "target": "/mnt/ark-cache",
+      "create": true
+    }
+  ],
+  "env": { "set": { "LOG_DIR": "${ARK_LOG_DIR:-logs}" } }
+}
+```
+
+`"create": true` creates a missing source directory, with any missing parents,
+after the entry has passed every check; a refused entry creates nothing. An
+existing source is used as it is, directory or not, and without `create` a
+missing source still stops the launch.
 
 ## Files and Git
 

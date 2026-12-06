@@ -398,6 +398,80 @@ def jq_string(value: Any) -> str:
     return json.dumps(value)
 
 
+def expand_host_variables(value: str, field: str) -> str:
+    """Expand ${NAME} and ${NAME:-fallback} from this process's environment.
+
+    NAME matches ENV_NAME_RE; the fallback is literal text up to the closing
+    brace. `:-` falls back when NAME is unset or empty. A `$` that does not
+    start a well-formed `${...}` is an error naming the field, except `$$`,
+    which is a literal `$`.
+    """
+    result: list[str] = []
+    index = 0
+    length = len(value)
+    while index < length:
+        char = value[index]
+        if char != "$":
+            result.append(char)
+            index += 1
+            continue
+        if index + 1 < length and value[index + 1] == "$":
+            result.append("$")
+            index += 2
+            continue
+        if index + 1 < length and value[index + 1] == "{":
+            close = value.find("}", index + 2)
+            if close != -1:
+                name, has_fallback, fallback = value[index + 2 : close].partition(":-")
+                if ENV_NAME_RE.fullmatch(name):
+                    current = os.environ.get(name)
+                    if has_fallback:
+                        result.append(current if current else fallback)
+                    elif current:
+                        result.append(current)
+                    else:
+                        die(f"{field}: ${{{name}}} is not set")
+                    index = close + 1
+                    continue
+        die(
+            f"{field}: malformed variable expansion in {value!r} "
+            f"(use ${{NAME}}, ${{NAME:-fallback}}, or $$ for a literal $)"
+        )
+    return "".join(result)
+
+
+def expand_config_variables(config: dict[str, Any]) -> None:
+    """Expand host variables in the fields that name host values, in place.
+
+    Only each mount source, each string mount target, and each env.set value
+    are expanded, before any other processing, so an expanded relative path
+    still resolves against the workspace and every later check sees the
+    expanded text.
+    """
+    mounts = config.get("mounts")
+    if isinstance(mounts, list):
+        for index, entry in enumerate(mounts):
+            if not isinstance(entry, dict):
+                continue
+            source = entry.get("source")
+            if isinstance(source, str):
+                entry["source"] = expand_host_variables(
+                    source, f"mounts[{index}].source"
+                )
+            target = entry.get("target")
+            if isinstance(target, str):
+                entry["target"] = expand_host_variables(
+                    target, f"mounts[{index}].target"
+                )
+    env_config = config.get("env")
+    if isinstance(env_config, dict):
+        env_set = env_config.get("set")
+        if isinstance(env_set, dict):
+            for name, value in env_set.items():
+                if isinstance(value, str):
+                    env_set[name] = expand_host_variables(value, f"env.set.{name}")
+
+
 def parse_single_json_object(raw: bytes, label: str, path: str) -> dict[str, Any]:
     """Parse one JSON object document, rejecting duplicate object keys."""
     try:
@@ -1438,6 +1512,10 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
     if jq_string(schema_version) != "1":
         die(f"unsupported schema_version: {jq_string(schema_version)}")
 
+    # Expand host variables before anything reads the fields they name, so a
+    # relative expanded path resolves against the workspace like a literal one.
+    expand_config_variables(config)
+
     containers_mode = parse_containers_mode(config)
     # Only the host socket needs the host-path workspace mirror and its guards:
     # the nested engine resolves bind paths inside the sandbox container itself.
@@ -1844,6 +1922,13 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
     for entry in mounts:
         if not isinstance(entry, dict):
             die("mount entries must be objects")
+        create_value = entry.get("create", False)
+        if create_value is None or create_value is False:
+            create = False
+        elif create_value is True:
+            create = True
+        else:
+            die(f'mount entry "create" must be a boolean: {jq_string(create_value)}')
         source = entry.get("source")
         if not isinstance(source, str) or not source:
             die('mount entry missing "source"')
@@ -1851,7 +1936,7 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
             source_path = source
         else:
             source_path = workspace + "/" + source
-        if not os.path.exists(source_path):
+        if not os.path.exists(source_path) and not create:
             die(f"mount source does not exist: {source}")
         abs_source = os.path.realpath(source_path)
         if paths_overlap(abs_source, *host_state):
@@ -1888,6 +1973,15 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
         for reserved in (target, literal_target):
             if paths_overlap(reserved, *MOUNT_TARGET_RESERVED_ROOTS):
                 die(f"mount target {literal_target} shadows a container system path")
+
+        # A created source is made only once every check on this entry has
+        # passed, so a refused mount leaves the host untouched. Like mkdir -p:
+        # missing parents, a 0o755 leaf, and both subject to the process umask.
+        if create and not os.path.exists(source_path):
+            try:
+                os.makedirs(abs_source, mode=0o755, exist_ok=True)
+            except OSError as exc:
+                die(f"unable to create mount source {abs_source}: {exc}")
 
         flag = f"{abs_source}:{target}"
         if jq_string(jq_or(entry.get("read_only"), False)) == "true":
