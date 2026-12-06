@@ -887,13 +887,15 @@ class Suite:
         runtime = self.tmp / "agent-environment-runtime"
         runtime.mkdir()
         tricky = "spaces = and\nnewlines\tand $(no expansion) `either`"
+        # A literal $ is written $$ in the config; expansion turns it back.
+        tricky_config = tricky.replace("$", "$$")
         write_json(workspace / ".opencode-sandbox.json", {
             "image": "opencode2:test",
             "containers": "nested",
             "command": ["/bin/true"],
             "env": {
                 "pass": ["AGENT_ENV_PASSED"],
-                "set": {"TRICKY": tricky},
+                "set": {"TRICKY": tricky_config},
             },
         })
         self.forget_agent_env()
@@ -1321,6 +1323,192 @@ class Suite:
                            mounts=[{"source": "no-such-dir", "target": "/mnt/missing"}])
         self.run_fail(workspace, "launcher accepted a non-existent mount source",
                       stderr_contains="mount source does not exist")
+
+    def _host_variable_expansion(self) -> None:
+        # ${NAME} and ${NAME:-fallback} expand from the launcher's environment
+        # in mount sources, string mount targets, and env.set values only.
+        workspace = self.tmp / "host-vars-workspace"
+        (workspace / "data").mkdir(parents=True)
+        cfg = workspace / ".opencode-sandbox.json"
+        write_json(cfg, {
+            "image": "opencode2:test",
+            "workspace": ".",
+            "containers": False,
+            "mounts": [],
+            "env": {"set": {"TZ": "UTC"}},
+            "command": ["/bin/true"],
+        })
+        external = self.tmp / "host-vars-external"
+        external.mkdir()
+
+        # ${NAME} in a source, a target, and an env.set value.
+        write_json(cfg, load_json(cfg) | {
+            "mounts": [{
+                "source": "${EXPAND_SOURCE}",
+                "target": "${EXPAND_TARGET}",
+            }],
+            "env": {"set": {
+                "TZ": "UTC",
+                "GREETING": "hello ${EXPAND_VALUE}",
+            }},
+        })
+        self.run_ok(workspace, extra_env={
+            "EXPAND_SOURCE": str(external),
+            "EXPAND_TARGET": "/mnt/expanded-target",
+            "EXPAND_VALUE": "world",
+        })
+        argv = self.argv()
+        self.has_line(argv, f"{external}:/mnt/expanded-target")
+        self.has_line(argv, "GREETING=hello world")
+
+        # A fallback applies when the variable is unset, and a relative
+        # fallback resolves against the workspace like any other source.
+        write_json(cfg, load_json(cfg) | {
+            "mounts": [{"source": "${EXPAND_UNSET:-data}", "target": "/mnt/fallback"}],
+            "env": {"set": {"TZ": "${EXPAND_UNSET:-fallback-tz}"}},
+        })
+        self.run_ok(workspace)
+        argv = self.argv()
+        self.has_line(argv, f"{workspace}/data:/mnt/fallback")
+        self.has_line(argv, "TZ=fallback-tz")
+
+        # :- also falls back when the variable is set but empty.
+        write_json(cfg, load_json(cfg) | {
+            "mounts": [{"source": "data", "target": "/mnt/${EXPAND_EMPTY:-empty-target}"}],
+            "env": {"set": {"TZ": "${EXPAND_EMPTY:-from-fallback}"}},
+        })
+        self.run_ok(workspace, extra_env={"EXPAND_EMPTY": ""})
+        argv = self.argv()
+        self.has_line(argv, f"{workspace}/data:/mnt/empty-target")
+        self.has_line(argv, "TZ=from-fallback")
+
+        # $$ is one literal $, in a value and in a target.
+        write_json(cfg, load_json(cfg) | {
+            "mounts": [{"source": "data", "target": "/mnt/literal$$target"}],
+            "env": {"set": {"TZ": "cost: $$5"}},
+        })
+        self.run_ok(workspace)
+        argv = self.argv()
+        self.has_line(argv, f"{workspace}/data:/mnt/literal$target")
+        self.has_line(argv, "TZ=cost: $5")
+
+        # A $ that starts no well-formed ${...} is refused, naming the field.
+        for value in ("bare $NAME", "trailing $", "${1BAD}", "${UNCLOSED"):
+            write_json(cfg, load_json(cfg) | {
+                "mounts": [],
+                "env": {"set": {"TZ": value}},
+            })
+            self.run_fail(workspace, f"launcher accepted malformed env.set value {value!r}",
+                          stderr_contains=("env.set.TZ", "malformed variable expansion"))
+        write_json(cfg, load_json(cfg) | {
+            "mounts": [{"source": ".", "target": "/mnt/${1BAD}"}],
+            "env": {"set": {"TZ": "UTC"}},
+        })
+        self.run_fail(workspace, "launcher accepted a malformed mount target",
+                      stderr_contains=("mounts[0].target", "malformed variable expansion"))
+
+        # An unset variable without a fallback stops the launch, naming both the
+        # variable and the field.
+        write_json(cfg, load_json(cfg) | {
+            "mounts": [{"source": "${EXPAND_MISSING}", "target": "/mnt/x"}],
+            "env": {"set": {"TZ": "UTC"}},
+        })
+        self.run_fail(workspace, "launcher accepted an unset mount source variable",
+                      extra_env={"EXPAND_MISSING": ""},
+                      stderr_contains=("mounts[0].source",
+                                       "${EXPAND_MISSING} is not set"))
+        write_json(cfg, load_json(cfg) | {
+            "mounts": [],
+            "env": {"set": {"TZ": "${EXPAND_MISSING}"}},
+        })
+        self.run_fail(workspace, "launcher accepted an unset env.set variable",
+                      extra_env={"EXPAND_MISSING": ""},
+                      stderr_contains=("env.set.TZ", "${EXPAND_MISSING} is not set"))
+
+    def _mount_create(self) -> None:
+        # "create": true makes a missing source, with parents, only once the
+        # entry passes every check; a refused entry creates nothing.
+        workspace = self.tmp / "mount-create-workspace"
+        workspace.mkdir()
+        cfg = workspace / ".opencode-sandbox.json"
+        write_json(cfg, {
+            "image": "opencode2:test",
+            "workspace": ".",
+            "containers": False,
+            "mounts": [],
+            "env": {"set": {"TZ": "UTC"}},
+            "command": ["/bin/true"],
+        })
+
+        self.set_config(cfg, mounts=[
+            {"source": "created/deep", "target": "/mnt/created", "create": True},
+        ])
+        # The leaf is created like mkdir -p with mode 0o755, subject to umask.
+        current_umask = os.umask(0o022)
+        os.umask(current_umask)
+        self.run_ok(workspace)
+        created = workspace / "created" / "deep"
+        if not created.is_dir():
+            fail("create did not make the missing mount source")
+        mode = created.stat().st_mode & 0o777
+        expected_mode = 0o755 & ~current_umask
+        if mode != expected_mode:
+            fail(f"created mount source mode {oct(mode)} != {oct(expected_mode)}")
+        self.has_line(self.argv(), f"{created}:/mnt/created")
+
+        # An existing source that is not a directory is left alone.
+        source_file = self.tmp / "mount-create-file"
+        source_file.write_text("keep\n", encoding="utf-8")
+        self.set_config(cfg, mounts=[
+            {"source": str(source_file), "target": "/mnt/created-file", "create": True},
+        ])
+        self.run_ok(workspace)
+        self.has_line(self.argv(), f"{source_file}:/mnt/created-file")
+        if source_file.read_text(encoding="utf-8") != "keep\n":
+            fail("create changed an existing non-directory source")
+
+        # A refused target creates nothing.
+        self.set_config(cfg, mounts=[
+            {"source": "refused-target", "target": "/usr", "create": True},
+        ])
+        self.run_fail(workspace, "launcher accepted a created mount shadowing a system path",
+                      stderr_contains="shadows a container system path")
+        if (workspace / "refused-target").exists():
+            fail("a refused mount target still created its source")
+
+        # A source that overlaps host state is refused and creates nothing.
+        protected_home = self.tmp / "mount-create-home"
+        (protected_home / ".agents").mkdir(parents=True)
+        self.set_config(cfg, mounts=[{
+            "source": str(protected_home / ".agents" / "child"),
+            "target": "/mnt/protected-child",
+            "create": True,
+        }])
+        self.run_fail(workspace, "launcher accepted a created mount overlapping host state",
+                      extra_env={"HOME": str(protected_home)},
+                      stderr_contains="overlaps host OpenCode")
+        if (protected_home / ".agents" / "child").exists():
+            fail("a refused mount source was created anyway")
+
+        # Without create a missing source still fails; null and false are the
+        # same as absent.
+        for value in (..., None, False):
+            mount: dict[str, object] = {"source": "missing-no-create", "target": "/mnt/missing"}
+            if value is not ...:
+                mount["create"] = value
+            self.set_config(cfg, mounts=[mount])
+            self.run_fail(workspace, f"launcher accepted a missing source with create {value!r}",
+                          stderr_contains="mount source does not exist: missing-no-create")
+            if (workspace / "missing-no-create").exists():
+                fail(f"create {value!r} created a missing mount source")
+
+        # Any other create value is a config error.
+        for invalid_value in ("true", 1, ["x"]):
+            self.set_config(cfg, mounts=[
+                {"source": ".", "target": "/mnt/invalid-create", "create": invalid_value},
+            ])
+            self.run_fail(workspace, f"launcher accepted create value {invalid_value!r}",
+                          stderr_contains='mount entry "create" must be a boolean')
 
     def _git_linked_worktree(self) -> None:
         # A .git file must expose its external metadata root at the same
@@ -2537,6 +2725,8 @@ def main() -> None:
         suite._symlinked_host_state()
         suite._missing_workspace()
         suite._missing_mount_source()
+        suite._host_variable_expansion()
+        suite._mount_create()
         suite._git_linked_worktree()
         suite._custom_xdg_state()
         suite._relative_mount_source()
