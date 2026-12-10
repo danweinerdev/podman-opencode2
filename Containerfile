@@ -135,7 +135,7 @@ ARG USER_UID=1000
 ARG USER_GID=1000
 ARG USERNAME=dev
 # renovate: datasource=npm depName=@opencode/cli
-ARG OPENCODE2_VERSION=2.4.5
+ARG OPENCODE2_VERSION=2.5.1
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
 ARG CLAUDE_CODE_VERSION=2.1.341
 # This opaque cache key records only the launcher-validated host catalog's
