@@ -3,10 +3,17 @@
 # CLI + plugin, and the Claude Code CLI baked in.
 #
 # Multi-stage build. Only compiled binaries and plugin/skill assets are carried
-# into the final image; every Go/Rust/Cargo toolchain lives in throwaway
-# builder stages, so the runtime image ships no dev toolchain.
+# into the runtime images; every Go/Rust/Cargo toolchain lives in throwaway
+# builder stages, so neither image ships a dev toolchain.
 #
-# Final-image layout:
+# Two runtime stages. `sandbox` is everything the launcher and the sandbox
+# policy need; `full` — the last stage, and so the image a plain
+# `podman build -f Containerfile .` produces — adds the MCP servers, their
+# plugins and commands, and the ai-devtools plugin with `aid` on top of it.
+# `make sandbox` builds the first stage alone, as CI does: CI never publishes an
+# image, and the MCP and plugin builds are most of its time.
+#
+# Full-image layout:
 #   /opt/mcp/bin/<code-graph-mcp|debug-mcp|search-mcp|aid>  MCP + aid binaries (on PATH)
 #   /usr/local/bin/claude                                   Claude Code CLI (on PATH)
 #   /opt/opencode/plugins/<code-graph|debug|search>         OpenCode skills/plugin assets
@@ -18,6 +25,10 @@
 #   /opt/opencode/config/opencode/command/*.md    baked slash commands
 #   /etc/opencode/container-config.json           baked OPENCODE_CONFIG
 #   /etc/opencode/container-config.schema.json    pinned config schema
+#
+# The sandbox stage ships the same files minus the `/opt/mcp/bin` binaries and
+# the plugin and command sets copied from the `mcp-builder` and `aid-builder`
+# stages.
 #
 # Writable OpenCode data/state/cache land under the image user's home
 # (~/.local/share|state, ~/.cache); no host state is assumed.
@@ -142,9 +153,13 @@ RUN set -eux; \
     cp -a .opencode-plugin /opt/build/search-plugin/
 
 # ---------------------------------------------------------------------------
-# Stage 4: final runtime image
+# Stage 4: sandbox runtime image — everything the launcher and its policy need
+#
+# `make sandbox` builds this stage alone and CI runs the smoke test against it:
+# it holds what the launcher and its policy need, without the MCP server and
+# ai-devtools builds that `full` adds on top.
 # ---------------------------------------------------------------------------
-FROM docker.io/library/fedora:44
+FROM docker.io/library/fedora:44 AS sandbox
 
 ARG USER_UID=1000
 ARG USER_GID=1000
@@ -306,22 +321,14 @@ RUN set -eux; \
     /usr/local/libexec/opencode-setuid-policy "${NESTED_PODMAN}"
 
 # --- Baked binaries (on PATH via /opt/mcp/bin) -------------------------------
+# The binaries come from the builder stages into the `full` stage below. The
+# directory exists here because the image's PATH and baked config name it.
 RUN mkdir -p /opt/mcp/bin
-COPY --from=aid-builder  /opt/build/bin/aid             /opt/mcp/bin/aid
-COPY --from=mcp-builder  /opt/build/bin/code-graph-mcp /opt/mcp/bin/code-graph-mcp
-COPY --from=mcp-builder  /opt/build/bin/debug-mcp      /opt/mcp/bin/debug-mcp
-COPY --from=mcp-builder  /opt/build/bin/search-mcp     /opt/mcp/bin/search-mcp
-RUN chmod 0755 /opt/mcp/bin/*
 
 # --- Baked plugin/skill assets ----------------------------------------------
+# The MCP and ai-devtools plugins are copied in by `full`, like the binaries;
+# only the sandbox skills, which come from this build context, are baked here.
 RUN mkdir -p /opt/opencode/plugins
-COPY --from=mcp-builder /opt/build/code-graph-plugin/opencode-plugin /opt/opencode/plugins/code-graph
-COPY --from=mcp-builder /opt/build/debug-plugin/.opencode-plugin        /opt/opencode/plugins/debug
-COPY --from=mcp-builder /opt/build/search-plugin/.opencode-plugin       /opt/opencode/plugins/search
-# The ai-devtools plugin registers its own agents and skills; the host 2.2.6
-# runtime supplies @opencode/plugin and solid-js to plugins, so it needs no
-# installed dependencies.
-COPY --from=aid-builder /opt/build/ai-devtools-plugin /opt/opencode/plugins/ai-devtools
 # Sandbox how-to skills stay baked as plain skill directories and are listed in
 # container-config.json's `skills`.
 COPY plugins/sandbox/skills /opt/opencode/plugins/sandbox/skills
@@ -345,10 +352,6 @@ RUN mkdir -p /opt/opencode/config/opencode/agent /opt/opencode/config/opencode/c
 # local catalog is present, so the 2.2.6 runtime does not log it as malformed.
 RUN printf '{}\n' > /opt/opencode/config/opencode/opencode.json \
     && chmod 0644 /opt/opencode/config/opencode/opencode.json
-
-# code-graph and search slash commands become OpenCode commands.
-COPY --from=mcp-builder /opt/build/code-graph-plugin/opencode-plugin/commands/*.md /opt/opencode/config/opencode/command/
-COPY --from=mcp-builder /opt/build/search-plugin/.opencode-plugin/commands/*.md /opt/opencode/config/opencode/command/
 
 # --- Baked OPENCODE_CONFIG ---------------------------------------------------
 COPY container-config.json /etc/opencode/container-config.json
@@ -395,3 +398,53 @@ USER ${USERNAME}
 WORKDIR /home/${USERNAME}
 ENTRYPOINT ["/usr/local/libexec/opencode-entrypoint"]
 CMD ["opencode2", "--standalone", "--auto"]
+
+# ---------------------------------------------------------------------------
+# Stage 5: full image — the sandbox plus the MCP servers and ai-devtools
+#
+# The last stage, so a plain `podman build -f Containerfile .` produces it: the
+# image people run (`make base`, `make build`) and the one the release
+# publishes. Every instruction the stage adds is inherited config-wise
+# (ENTRYPOINT, CMD, ENV and the labels); only files, their permissions, the
+# setuid policy check and the image user are set here.
+# ---------------------------------------------------------------------------
+FROM sandbox AS full
+
+# The sandbox stage ends as the unprivileged image user; the copies below land
+# in root-owned directories and the policy check below reads the whole image,
+# so this stage runs as root and restores the user at the end.
+USER root
+
+# --- Baked binaries (on PATH via /opt/mcp/bin) -------------------------------
+COPY --from=aid-builder  /opt/build/bin/aid             /opt/mcp/bin/aid
+COPY --from=mcp-builder  /opt/build/bin/code-graph-mcp /opt/mcp/bin/code-graph-mcp
+COPY --from=mcp-builder  /opt/build/bin/debug-mcp      /opt/mcp/bin/debug-mcp
+COPY --from=mcp-builder  /opt/build/bin/search-mcp     /opt/mcp/bin/search-mcp
+RUN chmod 0755 /opt/mcp/bin/*
+
+# --- Baked plugin/skill assets ----------------------------------------------
+COPY --from=mcp-builder /opt/build/code-graph-plugin/opencode-plugin /opt/opencode/plugins/code-graph
+COPY --from=mcp-builder /opt/build/debug-plugin/.opencode-plugin        /opt/opencode/plugins/debug
+COPY --from=mcp-builder /opt/build/search-plugin/.opencode-plugin       /opt/opencode/plugins/search
+# The ai-devtools plugin registers its own agents and skills; the host 2.2.6
+# runtime supplies @opencode/plugin and solid-js to plugins, so it needs no
+# installed dependencies.
+COPY --from=aid-builder /opt/build/ai-devtools-plugin /opt/opencode/plugins/ai-devtools
+
+# code-graph and search slash commands become OpenCode commands. The COPY adds
+# files to a directory the sandbox stage already made root-owned and 0755, and
+# leaves that directory's mode alone, so no chmod follows: a permission step here
+# would only copy files again in an unsquashed build.
+COPY --from=mcp-builder /opt/build/code-graph-plugin/opencode-plugin/commands/*.md /opt/opencode/config/opencode/command/
+COPY --from=mcp-builder /opt/build/search-plugin/.opencode-plugin/commands/*.md /opt/opencode/config/opencode/command/
+
+# The layers added here must not widen the setuid/setgid policy the sandbox
+# stage enforced, so the check runs again over the whole image, against the
+# value the sandbox stage recorded. A derived image re-runs it the same way.
+RUN /usr/local/libexec/opencode-setuid-policy "$(cat /etc/opencode-nested-podman)"
+
+# ARGs do not carry across stages: USER and WORKDIR re-declare the username the
+# sandbox stage created the image user with.
+ARG USERNAME=dev
+USER ${USERNAME}
+WORKDIR /home/${USERNAME}

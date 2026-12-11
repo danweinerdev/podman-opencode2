@@ -7,10 +7,23 @@
 Run from this repository:
 
 ```sh
-make build  # base image, then development image
-make base   # only opencode2:latest
-make dev    # only opencode2-dev:latest; base must already exist
+make build   # full image, then development image
+make base    # only opencode2:latest (the full image)
+make sandbox # only the sandbox stage: fast, no MCP or plugin builds
+make dev     # only opencode2-dev:latest; base must already exist
 ```
+
+The Containerfile has two runtime stages. `sandbox` holds everything the
+launcher and the sandbox policy need: the nested engine, the entrypoint and its
+loader, the launcher, the baked config and the image labels. `full`, the last
+stage and so the image a plain `podman build -f Containerfile .` produces, adds
+the MCP servers, their plugins and slash commands, and the ai-devtools plugin
+with `aid`. `make base`, `make build` and the release all build that full image.
+
+`make sandbox` stops at the first stage, so it skips the Go and Rust builds of
+those components and is much faster. CI builds it because it publishes no image
+and only needs to prove the sandbox; use it locally when you are changing the
+sandbox rather than the MCP servers or the plugin.
 
 These are plain Podman builds with the host UID, GID, and username passed as
 build arguments. Build the launcher from this checkout with `make launcher`,
@@ -149,17 +162,20 @@ black-box launcher contract tests are in `cmd/opencode-container`: they run the
 launcher against mocked `podman`, `id`, `git`, and `getsubids`, so no container
 engine is needed. The image-contract suite in `internal/imagecontract` checks
 the image files against the policy constants: it pins the image `CMD` and
-`ENTRYPOINT`, the `NESTED_PODMAN` build argument and its label, the setuid
-policy in both images, and that no `CONTAINER_HOST`/`DOCKER_HOST` is baked into
-the dev image.
+`ENTRYPOINT`, the two runtime stages (the `sandbox` stage and the `full` stage
+that inherits it), which stage each MCP and plugin layer belongs to, the
+`NESTED_PODMAN` build argument and its label, the setuid policy in every image,
+and that no `CONTAINER_HOST`/`DOCKER_HOST` is baked into the dev image.
 
 `make smoke` runs `go test -v -count=1 -tags smoke ./internal/smoke`, the live
-counterpart: it drives the real launcher against a real Podman and an image
-built with `make build`, so it needs both. On success it prints
+counterpart: it drives the real launcher against a real Podman and the image
+tagged `localhost/opencode2:latest`. It needs both, and `make base`,
+`make build` and `make sandbox` each leave an image under that name, so the
+same test proves whichever one you built. On success it prints
 `nested-smoke: PASS`; when podman or the image is missing it prints
-`nested-smoke: skipped: <reason>` and exits 0. CI runs it after `make build` and
-fails unless a line starting with `nested-smoke: PASS` appears, so a skip does
-not pass the build.
+`nested-smoke: skipped: <reason>` and exits 0. CI runs it after `make sandbox`
+and fails unless a line starting with `nested-smoke: PASS` appears, so a skip
+does not pass the build.
 
 To publish the image, the `tag-image` companion (`cmd/tag-image`) tags the local
 `opencode2:latest` image into a registry path and optionally pushes it:
@@ -173,13 +189,15 @@ go run ./cmd/tag-image REGISTRY_PATH [--push]
 Release tags are `vMAJOR.MINOR.PATCH`, optionally with a `-prerelease` suffix
 (`v1.2.3`, `v1.2.3-rc.1`). Build metadata such as `v1.2.3+build.1` is refused,
 because `+` is not valid in an OCI tag. Push a tag and
-[the release workflow](../.github/workflows/release.yml) builds the base image
-with its default user, runs `go test ./...` and the live nested smoke test
+[the release workflow](../.github/workflows/release.yml) builds the full base
+image with its default user, runs `go test ./...` and the live nested smoke test
 against that image, and only when both pass publishes it to
 `ghcr.io/danweinerdev/podman-opencode2` as the tag, the first eight characters
 of the commit hash, and — only when this is the highest stable tag in the
 repository — `latest`. A pre-release, a re-run of an older tag, or a tag pushed
-after a newer one never moves `latest`. The dev image is not published.
+after a newer one never moves `latest`. The dev image is not published. The
+published image is squashed into a single layer (`podman build --squash-all`),
+so the layers a local build keeps for caching never reach the registry.
 
 A GHCR package is private on its first publish; make it public once under the
 repository's package settings so anonymous `podman pull` works.
