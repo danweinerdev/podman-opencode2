@@ -200,12 +200,18 @@ RUN dnf install -y --setopt=install_weak_deps=False \
 # binary). Its postinstall script materializes the platform binary from the
 # platform-specific optional dependency, so install with scripts disabled and
 # run postinstall.mjs explicitly — then verify the binary reports the pinned
-# version.
+# version. postinstall leaves the chosen platform binary at bin/opencode.exe
+# (a hard link into its package), so the per-platform packages under
+# node_modules (four linux-x64 variants, ~260 MB each) are dropped once it has
+# run. npm's download cache goes to a temporary directory removed in this same
+# layer instead of staying in /root/.npm.
 RUN set -eux; \
-    npm install -g @opencode/cli@"${OPENCODE2_VERSION}" --ignore-scripts; \
-    node "$(npm root -g)/@opencode/cli/postinstall.mjs"; \
+    npm install -g --cache /tmp/npm-cache @opencode/cli@"${OPENCODE2_VERSION}" --ignore-scripts; \
+    cli="$(npm root -g)/@opencode/cli"; \
+    node "${cli}/postinstall.mjs"; \
+    rm -rf "${cli}/node_modules" /tmp/npm-cache /tmp/opencode; \
     [ "$(opencode2 --version)" = "opencode v${OPENCODE2_VERSION}" ]; \
-    rm -rf /tmp/opencode
+    [ "$(opencode --version)" = "opencode v${OPENCODE2_VERSION}" ]
 
 # Claude Code CLI, the pinned native standalone binary (no Node at runtime).
 # This inlines the official install.sh flow for one fixed version: fetch that
