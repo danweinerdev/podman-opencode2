@@ -23,14 +23,25 @@ the launcher from the host workspace root.
    install once on `PATH`; all project behavior is derived from the invocation
    directory. Create
    `.opencode-sandbox.json` from the baked template only when the user needs
-   build settings, mounts, or environment forwarding. If the
-   launcher itself is absent, copy it into the workspace with file tools; a
-   convenient name is `opencode-container`.
+   build settings, mounts, or environment forwarding. The baked
+   `/opt/opencode/sandbox/opencode-container` is the Go launcher binary. If it
+   is absent on the host, install it with
+   `go install github.com/danweinerdev/podman-opencode2/cmd/opencode-container@latest`.
+   Copying the baked binary into the workspace with file tools is only a
+   fallback, and only when the host architecture matches the image's: the baked
+   binary is compiled for the image's architecture, so a host that runs the
+   image under emulation gets `Exec format error` from it. Compare `uname -m`
+   on the host with
+   `podman image inspect --format '{{.Architecture}}' <image>` (`x86_64` is
+   `amd64`, `aarch64` is `arm64`), or run
+   `file /opt/opencode/sandbox/opencode-container`. When they match, copy it to
+   the workspace under a convenient name such as `opencode-container`.
 3. Customize only fields the user needs. Keep `schema_version: 1`, use the
    `opencode2 --standalone` command, and don't pass `OPENCODE2_VERSION` as a
    build arg: the image's Containerfile ARG is the single version pin.
-4. Validate JSON with `jq empty .opencode-sandbox.json` and Python syntax with
-   `python3 -m py_compile opencode-container`. Build or run the image only when requested.
+4. Validate JSON with `jq empty .opencode-sandbox.json` (and
+   `.opencode-sandbox.local.json` when it exists), or confirm the binary with
+   `opencode-container --help`. Build or run the image only when requested.
 5. For machine-wide local models, copy
    `/opt/opencode/sandbox/local-providers.json.example` to
    `${XDG_CONFIG_HOME:-$HOME/.config}/opencode2/local-providers.json` on the
@@ -98,6 +109,13 @@ the launcher from the host workspace root.
   not be `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/etc`, or
   `/usr/local/libexec`: those hold the interpreter, the startup script, and the
   runtime the sandbox starts with.
+- An uncommitted `.opencode-sandbox.local.json` next to the workspace config
+  adds machine-local mounts, with or without `.opencode-sandbox.json`. Its only
+  key is `mounts`, a list of `source[:target[:opts]]` strings, where `opts` is
+  any of `ro`, `rw`, and `create`; `${NAME}` and `${NAME:-fallback}` expand in
+  each entry. Its mounts come after the configured ones and pass every mount
+  check. `.gitignore` and `.containerignore` list it, so use it for paths that
+  are specific to this machine rather than for the shared config.
 - On every launch, a present `$HOME/.gitconfig` must resolve to a readable
   regular file. The launcher mounts only its canonical exact file read-only at
   `/run/opencode/gitconfig` and sets `GIT_CONFIG_GLOBAL` to that path; it mounts

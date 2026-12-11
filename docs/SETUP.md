@@ -8,12 +8,24 @@ Follow the [quick start](../README.md#quick-start). `make build` builds the base
 image first, then the development image selected by this repository's sandbox
 config. Image builds need network access to download dependencies.
 
-The launcher requires Python 3.10+, Podman, Git, and `id` on the host.
+The launcher needs Podman 4.3 or later, Git, and `id` on the host; nested mode also reads
+`getsubids` when it is present. Building it from this checkout needs Go (the
+version in [go.mod](../go.mod)).
 The checked-in config leaves `containers` out, so it uses the default `"nested"`
 mode: an engine inside the sandbox with no host access. Set it to `"host"` to
 use the host socket, or `false` to disable container access entirely.
 
 ## Use another project
+
+Install the launcher with Go. It lands in `$(go env GOBIN)`, or
+`$(go env GOPATH)/bin` when `GOBIN` is unset; put that directory on your `PATH`:
+
+```sh
+go install github.com/danweinerdev/podman-opencode2/cmd/opencode-container@latest
+```
+
+From this checkout, `make launcher` builds the same binary to
+`./bin/opencode-container`; invoke that by path instead.
 
 Build the image in this repository first:
 
@@ -21,8 +33,7 @@ Build the image in this repository first:
 make base
 ```
 
-Put this repository's `bin/` directory on your `PATH`, or invoke
-`bin/opencode-container` by its absolute path. Then run it from your project:
+Then run the launcher from your project:
 
 ```sh
 cd /path/to/your-project

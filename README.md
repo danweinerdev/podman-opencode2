@@ -19,32 +19,45 @@ the user (launcher, mounts, config).
 - **Model routing:** assign models to the ai-devtools agents with `aid.json`.
 - **Local models:** connect to OpenAI-compatible servers, including llama.cpp, Ollama, and LM Studio.
 - **Consistent environment:** use a Fedora-based runtime with bundled tools and skills.
-  The development image adds Python tooling and `make`.
+  The development image adds the Go toolchain, pinned `golangci-lint`, and `make`.
 - **Containers:** by default the sandbox runs its own rootless Podman engine with
   no host access; set `containers` to `"host"` to use the host socket instead; see
   [container access](docs/SANDBOX.md#container-access).
 
-This project pins **OpenCode2 2.2.6**. Version pins live in the
-[Containerfile](Containerfile).
+This project pins OpenCode2 to the version set by the [Containerfile](Containerfile),
+which is the single source of truth for that pin.
 
 ## Quick start
 
-You need Linux, working Podman, Python 3.10+, Git, and Make. Run these commands
-from this repository's root.
+You need Linux, working Podman 4.3 or later, Git, `id`, and Make; nested mode also reads
+`getsubids` when it is present. Installing the launcher with `go install` needs
+Go (the version in [go.mod](go.mod)). Run these commands from this repository's
+root.
 
-1. Build the runtime and development images:
+1. Install the launcher:
+
+   ```sh
+   go install github.com/danweinerdev/podman-opencode2/cmd/opencode-container@latest
+   ```
+
+   `go install` puts it in `$(go env GOBIN)` or `$(go env GOPATH)/bin`, which
+   must be on your `PATH`; the commands below call it by name. From a checkout,
+   `make launcher` builds the same binary to `./bin/opencode-container` instead,
+   and you run that path in place of `opencode-container`.
+
+2. Build the runtime and development images:
 
    ```sh
    make build
    ```
 
-2. Add credentials for the models you use. These examples add OpenAI and
+3. Add credentials for the models you use. These examples add OpenAI and
    DeepSeek keys (the image's title agent uses OpenAI); each command prompts for
    a key without echoing it:
 
    ```sh
-   ./bin/opencode-container secrets add openai-api-key
-   ./bin/opencode-container secrets add deepseek-api-key
+   opencode-container secrets add openai-api-key
+   opencode-container secrets add deepseek-api-key
    ```
 
    Already exporting `OPENAI_API_KEY` and `DEEPSEEK_API_KEY`? The launcher
@@ -52,10 +65,10 @@ from this repository's root.
    [model routing](docs/SETUP.md#model-routing) and
    [local providers](docs/LOCAL_PROVIDERS.md).
 
-3. Launch:
+4. Launch:
 
    ```sh
-   ./bin/opencode-container
+   opencode-container
    ```
 
    The default `containers` setting is `"nested"`: an engine inside the sandbox
@@ -69,10 +82,10 @@ profile; the rest follow the session model.
 ## Everyday commands
 
 ```sh
-./bin/opencode-container               # start OpenCode for this project
-./bin/opencode-container shell         # open a shell in the container
-./bin/opencode-container run CMD       # run another command
-./bin/opencode-container build --force # rebuild the configured image
+opencode-container               # start OpenCode for this project
+opencode-container shell         # open a shell in the container
+opencode-container run CMD       # run another command
+opencode-container build --force # rebuild the configured image
 ```
 
 The launcher uses the directory you run it from to find project settings and

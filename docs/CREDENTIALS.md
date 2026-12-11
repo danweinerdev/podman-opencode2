@@ -8,7 +8,10 @@ login inside OpenCode. Keep credentials out of `aid.json` and local-provider JSO
 ## Add an API key
 
 Run from the project that should receive the key. These examples assume the
-launcher is on your `PATH`; in this repository, use `./bin/opencode-container`.
+launcher is on your `PATH`; install it with
+`go install github.com/danweinerdev/podman-opencode2/cmd/opencode-container@latest`,
+or from this repository build it with `make launcher` and use
+`./bin/opencode-container`.
 
 ```sh
 opencode-container secrets add openai-api-key
