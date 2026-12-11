@@ -6,13 +6,19 @@
 # Local cache / index state (not needed by the image build)
 .code-graph
 .cache
-.mypy_cache
-.ruff_cache
+
+# Machine-local sandbox overlay: the launcher reads it from the workspace, the
+# image build never does
+.opencode-sandbox.local.json
+
+# Host-built binaries: the Containerfile builds the launcher in its own stage.
+# The Go sources it does need (go.mod, go.sum, cmd/, internal/) are build inputs
+# and stay in the context.
+bin/
 
 # Dependencies are regenerated in-container (npm install)
 node_modules
 **/node_modules
 
-# Tests and lockfiles are not runtime inputs
-tests/
+# Lockfiles are not build inputs
 **/package-lock.json

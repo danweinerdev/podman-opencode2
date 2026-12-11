@@ -39,6 +39,20 @@
       ],
       "datasourceTemplate": "npm",
       "depNameTemplate": "@anthropic-ai/claude-code"
+    },
+    {
+      "description": "The golangci-lint release CI and the dev image install: GOLANGCI_LINT_VERSION in the workflow env and the Containerfile.dev ARG",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/ci\\.yml$/",
+        "/^Containerfile\\.dev$/"
+      ],
+      "matchStrings": [
+        "GOLANGCI_LINT_VERSION: (?<currentValue>v\\S+)",
+        "ARG GOLANGCI_LINT_VERSION=(?<currentValue>v\\S+)"
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "golangci/golangci-lint"
     }
   ],
   "packageRules": [
@@ -58,6 +72,15 @@
         "@opencode/cli"
       ],
       "ignoreUnstable": true
+    },
+    {
+      "description": "Go is held at 1.26.11, the toolchain Fedora ships (GOTOOLCHAIN=local) on the host and in the dev image: no updates to the go.mod go directive or the golang builder image until it is raised deliberately",
+      "matchPackageNames": [
+        "go",
+        "golang",
+        "docker.io/library/golang"
+      ],
+      "enabled": false
     }
   ],
   "ignorePaths": [
