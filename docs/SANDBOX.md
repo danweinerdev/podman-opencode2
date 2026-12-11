@@ -44,6 +44,11 @@ adapt its secret selections and volume name before using it.
   from this repository ships its own `CMD` with `--auto`; see
   [permission posture](#permission-posture). |
 
+Settings are decoded into typed values. A value of the wrong type stops the
+launch with a refusal that names the setting and the type it must be, and
+`null` or an absent setting takes its default. `false` is accepted only where
+the schema gives it a meaning: the boolean settings and `containers`.
+
 Model routing is not a sandbox setting. The ai-devtools plugin reads
 `.opencode/aid.json` from the workspace, or the global
 `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/aid.json` the launcher mounts;
@@ -85,6 +90,40 @@ Environment names and `env.pass` are never expanded.
 after the entry has passed every check; a refused entry creates nothing. An
 existing source is used as it is, directory or not, and without `create` a
 missing source still stops the launch.
+
+## Local mounts overlay
+
+An uncommitted `.opencode-sandbox.local.json` in the directory where you run the
+launcher adds machine-local mounts. It is not part of the project config, and
+`.gitignore` and `.containerignore` list it so it stays out of Git and out of
+image build contexts. It works with or without `.opencode-sandbox.json`.
+
+Its only key is `mounts`, an array of `source[:target[:opts]]` strings. `opts`
+is a comma-separated list of `ro`, `rw`, and `create`; `ro` and `rw` are
+alternatives. Each string becomes an ordinary mount entry with `source`, an
+optional `target`, `read_only`, and `create`, exactly as in the committed
+config.
+
+```json
+{
+  "mounts": [
+    "/home/me/.cache/ark:/mnt/ark-cache:ro",
+    "${HOME}/scratch:/mnt/scratch:rw,create"
+  ]
+}
+```
+
+Each entry splits on `:` outside `${…}`, so the colon inside `${NAME:-fallback}`
+is not a separator, and `${NAME}` and `${NAME:-fallback}` expand exactly as they
+do in `mounts`. The overlay's mounts come after the configured ones, and the
+whole list then goes through variable expansion and every mount check, so an
+overlay entry can be refused for the same reasons a configured mount is.
+
+The file is parsed as strictly as `aid.json`, under the label `local sandbox
+config`: any key other than `mounts`, a `mounts` value that is not an array, or
+an entry that is empty, is not a string, has more than two `:`, has no source,
+has an unknown option, or sets both `ro` and `rw` stops the launch. `secrets
+add` never writes to it.
 
 ## Files and Git
 
@@ -184,7 +223,7 @@ not, and refuses to start when something is missing:
   to the sandbox's own 65,536-id user namespace. Otherwise:
 
   ```text
-  opencode-container: containers "nested" (the default) needs at least 65536 subordinate uids for host user <user>, found <n> (see /etc/subuid); the inner engine's id ranges would not fit in the sandbox's user namespace. To launch anyway, set "containers": false in .opencode-sandbox.json for no engine, or "containers": "host" to mount the host engine socket (which exposes the host engine to the sandbox)
+  opencode-container: containers "nested" (the default) needs at least 65536 subordinate uids for host user <user>, found <n> (see /etc/subuid); the inner engine's id ranges would not fit in the sandbox's user namespace; to proceed, set "containers": false in .opencode-sandbox.json for no engine, or "containers": "host" to mount the host engine socket (which exposes the host engine to the sandbox)
   ```
 
   The gid check reports the same with `subordinate gids` and `/etc/subgid`.
@@ -194,7 +233,7 @@ not, and refuses to start when something is missing:
   Otherwise:
 
   ```text
-  opencode-container: containers "nested" (the default) needs an image built with the nested Podman engine, but image <image> does not carry io.opencode.nested-podman="1"; rebuild it with NESTED_PODMAN=1 (the Containerfile default). To launch anyway, set "containers": false in .opencode-sandbox.json for no engine, or "containers": "host" to mount the host engine socket (which exposes the host engine to the sandbox)
+  opencode-container: containers "nested" (the default) needs an image built with the nested Podman engine, but image <image> does not carry io.opencode.nested-podman="1"; rebuild it with NESTED_PODMAN=1 (the Containerfile default); to proceed, set "containers": false in .opencode-sandbox.json for no engine, or "containers": "host" to mount the host engine socket (which exposes the host engine to the sandbox)
   ```
 - An image carrying `io.opencode.agent-env="1"`, which every image built from
   this `Containerfile` labels and derived images inherit. An image that predates
@@ -202,7 +241,7 @@ not, and refuses to start when something is missing:
   variables, so it is refused:
 
   ```text
-  opencode-container: containers "nested" (the default) needs an image that delivers the project environment after its root start, but image <image> does not carry io.opencode.agent-env="1": the image predates project-env delivery; rebuild it. To launch anyway, set "containers": false in .opencode-sandbox.json for no engine, or "containers": "host" to mount the host engine socket (which exposes the host engine to the sandbox)
+  opencode-container: containers "nested" (the default) needs an image that delivers the project environment after its root start, but image <image> does not carry io.opencode.agent-env="1": the image predates project-env delivery; rebuild it; to proceed, set "containers": false in .opencode-sandbox.json for no engine, or "containers": "host" to mount the host engine socket (which exposes the host engine to the sandbox)
   ```
 - cgroup v2 with controllers delegated to the sandbox. The container refuses to
   start when it is missing:
@@ -290,6 +329,35 @@ and `--security-opt label=disable`. It adds an interactive TTY only when needed.
 The default [nested mode](#nested-mode) adds `--user 0`, `--cap-add SYS_ADMIN`,
 `systempaths=unconfined`, and `/dev/net/tun`; host mode adds the socket mount.
 
+The launcher maps your host user onto the image's user. The image records that
+user's ids in the labels `io.opencode.image-uid` and `io.opencode.image-gid`,
+and every container the launcher starts, the credential-seeding ones included,
+runs with `--userns=keep-id:uid=<uid>,gid=<gid>` from those labels. Inside the
+container your workspace files, and the agent environment file, belong to the
+user the agent runs as, whatever your host uid is, so a prebuilt image such as
+the published one works for any host user. An image without the labels runs
+with plain `--userns=keep-id`; an image with only one of them, or a label that
+is not a non-negative integer, is refused. The mapping needs Podman 4.3 or
+later.
+
+Upgrading a host whose uid differs from the image user from an older image,
+built without those labels, can leave the per-project data volume owned by the
+id the old mapping used. The entrypoint refuses such a launch rather than fail
+later inside the runtime, with this hint:
+
+```text
+run 'podman volume rm <name>' to start fresh, or set its ownership to <uid>:<gid> once
+```
+
+Remove the volume with the `podman volume rm` it names, or set the volume's
+ownership to `<uid>:<gid>` once.
+
+A derived image that changes `USER` to a different uid or gid must also set
+`LABEL io.opencode.image-uid=<uid> io.opencode.image-gid=<gid>` to match. The
+labels are inherited from the base image, so otherwise the launcher keeps
+mapping your host user onto the base image's user rather than the one the image
+actually runs as.
+
 `seccomp` changes syscall filtering for the main sandbox only. Omit it or set it
 to `null` to preserve the container engine's default profile. Set it to
 `"unconfined"` to pass `--security-opt seccomp=unconfined`, which disables that
@@ -320,9 +388,13 @@ resolves into `/run` or `/usr`. The workspace target follows the same rules: it
 may not be at or contain a baked config/plugin path, a container system path, the
 managed engine socket, the OpenCode data mount, or the nested engine's storage
 volume. Explicit environment settings cannot override
-`HOME`, `PATH`, `XDG_*`, or `OPENCODE_*`, nor bash's readonly variables
-(`SHELLOPTS`, `BASHOPTS`, `BASH_VERSINFO`, `UID`, `EUID`, `PPID`), which the
-image's loader could not export.
+`HOME`, `PATH`, `GIT_CONFIG_GLOBAL`, `OPENCODE_*`, or the XDG directories the
+sandbox sets itself: `XDG_CONFIG_HOME` (the baked config and plugins) and
+`XDG_DATA_HOME` and `XDG_STATE_HOME` (the persistent data volume). Nor can they
+override bash's readonly variables (`SHELLOPTS`, `BASHOPTS`, `BASH_VERSINFO`,
+`UID`, `EUID`, `PPID`), which the image's loader could not export. Other XDG
+names are the project's: for example, a sandbox that mounts its own `/tmp` can
+set `"XDG_RUNTIME_DIR": "/tmp"` in `env.set`.
 
 The supported user-config mounts are individual files: the model-routing
 `aid.json`, local providers, and Git config. Treat sandbox configuration as
@@ -395,5 +467,5 @@ What auto-approval changes, and what it does not:
   mounts.
 
 The `Containerfile` command is pinned by a policy guard in
-`tests/image-config.test.py`, so changing that flag set is a deliberate edit
+`internal/imagecontract`, so changing that flag set is a deliberate edit
 rather than drift.

@@ -13,7 +13,10 @@ make dev    # only opencode2-dev:latest; base must already exist
 ```
 
 These are plain Podman builds with the host UID, GID, and username passed as
-build arguments. The launcher can also build the image selected by a project's
+build arguments. Build the launcher from this checkout with `make launcher`,
+which writes `bin/opencode-container`; install it on your `PATH` with
+`go install github.com/danweinerdev/podman-opencode2/cmd/opencode-container@latest`.
+The launcher can also build the image selected by a project's
 `build` block:
 
 ```sh
@@ -69,17 +72,18 @@ Replace `dev` with the username used to build your base image. Child images
 inherit the tools, plugins, config, and environment settings. Use
 [Containerfile.dev](../Containerfile.dev) as a working example.
 
-That example installs `podman-remote`, Python tooling, and `make`, then re-runs
-the setuid policy. It bakes no `CONTAINER_HOST`/`DOCKER_HOST`: the launcher sets
-both in host mode, and a baked value would point the nested engine's `podman` at
-a socket that does not exist. Its `podman` is the base image's full engine, which
+That example installs `podman-remote`, the Go toolchain with the pinned
+`golangci-lint`, and `make`, then re-runs the setuid policy. It bakes no
+`CONTAINER_HOST`/`DOCKER_HOST`: the launcher sets both in host mode, and a
+baked value would point the nested engine's `podman` at a socket that does not
+exist. Its `podman` is the base image's full engine, which
 also follows `CONTAINER_HOST`; only an engine-free base (`NESTED_PODMAN=0`) gets
 a `podman` symlink to `podman-remote`.
 
-The base image uses separate Go and Rust builder stages for ai-devtools and the
-MCP servers, keeping those build toolchains out of the runtime. The final Fedora
-image includes the pinned OpenCode2 and Claude Code CLIs, Node, LLDB, and
-runtime utilities.
+The base image builds the launcher in its own Go stage and uses separate Go and
+Rust builder stages for ai-devtools and the MCP servers, keeping those build
+toolchains out of the runtime. The final Fedora image includes the pinned
+OpenCode2 and Claude Code CLIs, Node, LLDB, and runtime utilities.
 See [Containerfile](../Containerfile) for dependency versions and source refs.
 
 ## Runtime layout
@@ -131,22 +135,64 @@ upstream `.opencode-plugin/README.md` at the pinned commit
 
 ## Run checks
 
-From the repository root, check the launcher and config:
+From the repository root:
 
 ```sh
-python3 -m py_compile bin/opencode-container
-tests/launcher-env.test.py
-tests/image-config.test.py
+make lint   # gofmt, go vet, golangci-lint
+make test   # go test ./...: unit, contract and image-contract suites
+make smoke  # the live nested-Podman smoke test
 jq empty container-config.json container-config.schema.json examples/*.example
-npx --yes ajv-cli@5 validate -s container-config.schema.json \
-  -d container-config.json --spec=draft2020
 ```
 
-The launcher suite uses mocked Podman commands. `tests/image-config.test.py`
-checks the baked config and pins the image `CMD` and `ENTRYPOINT`, the
-`NESTED_PODMAN` build argument and its label, the setuid policy in both images,
-and that no `CONTAINER_HOST`/`DOCKER_HOST` is baked into the dev image.
+`make test` runs `go test ./...`. The unit tests sit next to their packages. The
+black-box launcher contract tests are in `cmd/opencode-container`: they run the
+launcher against mocked `podman`, `id`, `git`, and `getsubids`, so no container
+engine is needed. The image-contract suite in `internal/imagecontract` checks
+the image files against the policy constants: it pins the image `CMD` and
+`ENTRYPOINT`, the `NESTED_PODMAN` build argument and its label, the setuid
+policy in both images, and that no `CONTAINER_HOST`/`DOCKER_HOST` is baked into
+the dev image.
 
-`tests/nested-smoke.test.py` is the live counterpart: it drives the real
-launcher against a real Podman and an image built with `make build`, so it runs
-only where both are present and otherwise prints a skip line and exits 0.
+`make smoke` runs `go test -v -count=1 -tags smoke ./internal/smoke`, the live
+counterpart: it drives the real launcher against a real Podman and an image
+built with `make build`, so it needs both. On success it prints
+`nested-smoke: PASS`; when podman or the image is missing it prints
+`nested-smoke: skipped: <reason>` and exits 0. CI runs it after `make build` and
+fails unless a line starting with `nested-smoke: PASS` appears, so a skip does
+not pass the build.
+
+To publish the image, the `tag-image` companion (`cmd/tag-image`) tags the local
+`opencode2:latest` image into a registry path and optionally pushes it:
+
+```sh
+go run ./cmd/tag-image REGISTRY_PATH [--push]
+```
+
+## Releases
+
+Release tags are `vMAJOR.MINOR.PATCH`, optionally with a `-prerelease` suffix
+(`v1.2.3`, `v1.2.3-rc.1`). Build metadata such as `v1.2.3+build.1` is refused,
+because `+` is not valid in an OCI tag. Push a tag and
+[the release workflow](../.github/workflows/release.yml) builds the base image
+with its default user, runs `go test ./...` and the live nested smoke test
+against that image, and only when both pass publishes it to
+`ghcr.io/danweinerdev/podman-opencode2` as the tag, the first eight characters
+of the commit hash, and — only when this is the highest stable tag in the
+repository — `latest`. A pre-release, a re-run of an older tag, or a tag pushed
+after a newer one never moves `latest`. The dev image is not published.
+
+A GHCR package is private on its first publish; make it public once under the
+repository's package settings so anonymous `podman pull` works.
+
+The published image runs as `dev` (1000:1000), and the launcher maps any host
+user onto that user, so the workspace belongs to the agent whatever the host uid
+is. The launcher runs with `--pull=never`, so pull the tag before using it, then
+point the project at it:
+
+```sh
+podman pull ghcr.io/danweinerdev/podman-opencode2:vX.Y.Z
+```
+
+```json
+{ "image": "ghcr.io/danweinerdev/podman-opencode2:vX.Y.Z" }
+```

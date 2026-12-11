@@ -60,7 +60,7 @@ AGENT_ENV_LOADER=/usr/local/libexec/opencode-agent-env
 # names these, and passes the variable even when the list is empty to override
 # any image ENV, but an image or a hand-written `podman run -e` can name
 # anything at all; setpriv would then apply it. Kept in step with the
-# launcher's ALLOWED_CAPABILITIES by tests/image-config.test.py.
+# launcher's ALLOWED_CAPABILITIES by internal/imagecontract.
 ALLOWED_CAPABILITIES="NET_RAW NET_BIND_SERVICE NET_ADMIN NET_BROADCAST SYS_NICE IPC_LOCK SYS_RESOURCE"
 
 saved_path=${PATH:-}
