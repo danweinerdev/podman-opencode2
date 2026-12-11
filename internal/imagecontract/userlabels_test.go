@@ -9,15 +9,13 @@ import (
 )
 
 // The launcher maps the host user onto the image user from the image's uid
-// and gid labels, so the final stage must record exactly the ids it creates
-// the user with: ${USER_UID} and ${USER_GID}, after those ARGs, once each.
+// and gid labels, so the sandbox stage must record exactly the ids it creates
+// the user with: ${USER_UID} and ${USER_GID}, after those ARGs, once each. The
+// sandbox stage is where they belong because `full` inherits them: it adds
+// layers from the builder stages, which see no build args of its own.
 func TestImageUserLabels(t *testing.T) {
 	source := readFile(t, "Containerfile")
-	start := strings.LastIndex(source, "\nFROM ")
-	if start == -1 {
-		t.Fatal("Containerfile has no stages")
-	}
-	final := source[start:]
+	final := stageNamed(t, source, "sandbox")
 	for _, c := range []struct{ label, arg string }{
 		{policy.ImageUIDLabel, "USER_UID"},
 		{policy.ImageGIDLabel, "USER_GID"},

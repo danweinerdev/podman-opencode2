@@ -1,4 +1,4 @@
-.PHONY: build base dev launcher test lint smoke
+.PHONY: build base sandbox dev launcher test lint smoke
 
 # Fully qualified base-image name (no tag). When set, the base is tagged
 # $(IMAGE):<git short hash, 8 chars> and $(IMAGE):latest, and the dev image
@@ -8,13 +8,28 @@ IMAGE ?=
 BASE_IMAGE ?= $(if $(strip $(IMAGE)),$(IMAGE),opencode2):latest
 DEV_IMAGE ?= opencode2-dev:latest
 
-# Base runtime image, rebuilt from Containerfile. Machine-local provider
-# catalogs are mounted by the launcher at runtime, never included in builds.
+# Full base runtime image (the Containerfile's `full` stage), rebuilt from
+# Containerfile: the sandbox plus the MCP servers and the ai-devtools plugin.
+# Machine-local provider catalogs are mounted by the launcher at runtime, never
+# included in builds.
 base:
 	podman build \
 		--build-arg "USER_UID=$$(id -u)" \
 		--build-arg "USER_GID=$$(id -g)" \
 		--build-arg "USERNAME=$$(id -un)" \
+		$(if $(strip $(IMAGE)),-t $(IMAGE):$$(git rev-parse --short=8 HEAD) -t $(IMAGE):latest,-t opencode2:latest) \
+		-f Containerfile .
+
+# Sandbox-only runtime image: the Containerfile's `sandbox` stage, which skips
+# the Go and Rust builds of the MCP servers and the ai-devtools plugin. CI
+# builds this and runs the smoke test against it, because it never publishes an
+# image; `make smoke` accepts either this or the full base image.
+sandbox:
+	podman build \
+		--build-arg "USER_UID=$$(id -u)" \
+		--build-arg "USER_GID=$$(id -g)" \
+		--build-arg "USERNAME=$$(id -un)" \
+		--target sandbox \
 		$(if $(strip $(IMAGE)),-t $(IMAGE):$$(git rev-parse --short=8 HEAD) -t $(IMAGE):latest,-t opencode2:latest) \
 		-f Containerfile .
 
@@ -46,8 +61,9 @@ lint:
 	go vet ./...
 	golangci-lint run
 
-# Live nested-Podman smoke test. It needs `make build` first
-# (localhost/opencode2:latest) and skips (exit 0) when podman or that image is
-# missing, so CI greps for a PASS line instead of trusting the exit code.
+# Live nested-Podman smoke test. It needs an image tagged
+# localhost/opencode2:latest first — `make base`, `make build` or
+# `make sandbox` all produce one — and skips (exit 0) when podman or that image
+# is missing, so CI greps for a PASS line instead of trusting the exit code.
 smoke:
 	go test -v -count=1 -tags smoke ./internal/smoke

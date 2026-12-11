@@ -1,5 +1,7 @@
-# CI: the repository's own checks on every PR, then the image build and a live
-# nested-Podman smoke test, so dependency bumps (Renovate) show green or red.
+# CI: the repository's own checks on every PR, then the sandbox image build and
+# a live nested-Podman smoke test, so dependency bumps (Renovate) show green or
+# red. The sandbox stage is all CI needs: it publishes no image, and the MCP and
+# ai-devtools layers the full image adds are not needed to prove it.
 name: CI
 
 on:
@@ -48,7 +50,7 @@ jobs:
         run: shellcheck image/*
 
   image:
-    name: Image build and nested smoke
+    name: Sandbox image build and nested smoke
     needs: checks
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -61,8 +63,8 @@ jobs:
           echo "subgid: $(grep "^$(id -un):" /etc/subgid || echo none)"
           stat -fc %T /sys/fs/cgroup
           cat "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers" 2>/dev/null || echo "no user cgroup delegation info"
-      - name: Build base and dev images
-        run: make build
+      - name: Build the sandbox image
+        run: make sandbox
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod

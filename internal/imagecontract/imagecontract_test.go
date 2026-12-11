@@ -414,11 +414,7 @@ func TestPolicyAssetPermissions(t *testing.T) {
 
 func TestRuntimeTools(t *testing.T) {
 	source := readFile(t, "Containerfile")
-	start := strings.LastIndex(source, "FROM docker.io/library/fedora:44")
-	if start == -1 {
-		t.Fatal("Containerfile has no final Fedora runtime stage")
-	}
-	runtime := source[start:]
+	runtime := stageNamed(t, source, "sandbox")
 	if !strings.Contains(runtime, "ca-certificates curl wget git gnupg2") {
 		t.Fatal("runtime image must install git")
 	}
@@ -439,34 +435,183 @@ func TestRuntimeTools(t *testing.T) {
 	}
 }
 
-func finalStage(t *testing.T, source string) string {
+// stage is one build stage of the Containerfile: the name its FROM line gives
+// it ("" when the stage is unnamed) and the text from that FROM line to the
+// next one.
+type stage struct {
+	name string
+	body string
+}
+
+var fromLineRE = regexp.MustCompile(`(?m)^FROM\s+(\S+)(?:\s+[Aa][Ss]\s+(\S+))?\s*$`)
+
+// buildStages splits the Containerfile into its stages, in build order.
+func buildStages(t *testing.T, source string) []stage {
 	t.Helper()
-	start := strings.LastIndex(source, "FROM docker.io/library/fedora:44")
-	if start == -1 {
-		t.Fatal("Containerfile has no final Fedora runtime stage")
+	matches := fromLineRE.FindAllStringSubmatchIndex(source, -1)
+	if len(matches) == 0 {
+		t.Fatal("Containerfile has no stages")
 	}
-	return source[start:]
+	stages := make([]stage, len(matches))
+	for i, m := range matches {
+		end := len(source)
+		if i+1 < len(matches) {
+			end = matches[i+1][0]
+		}
+		name := ""
+		if m[4] >= 0 {
+			name = source[m[4]:m[5]]
+		}
+		stages[i] = stage{name: name, body: source[m[0]:end]}
+	}
+	return stages
+}
+
+// stageNamed returns the body of the named stage.
+func stageNamed(t *testing.T, source, name string) string {
+	t.Helper()
+	for _, s := range buildStages(t, source) {
+		if s.name == name {
+			return s.body
+		}
+	}
+	t.Fatalf("Containerfile has no %q stage", name)
+	return ""
+}
+
+// lastStage returns the stage a default build (no --target) produces.
+func lastStage(t *testing.T, source string) stage {
+	t.Helper()
+	stages := buildStages(t, source)
+	return stages[len(stages)-1]
+}
+
+// instructionLines drops the comment lines of a stage body, so a comment that
+// names a builder stage is not mistaken for an instruction using it.
+func instructionLines(body string) string {
+	var out strings.Builder
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		out.WriteString(line)
+		out.WriteString("\n")
+	}
+	return out.String()
+}
+
+// TestRuntimeStageLayout pins the two runtime stages: `sandbox` carries
+// everything the launcher and its policy need, and `full` — the last stage, and
+// so the image a default build produces — adds the MCP and ai-devtools layers
+// on top of it. CI builds `sandbox` alone.
+func TestRuntimeStageLayout(t *testing.T) {
+	source := readFile(t, "Containerfile")
+	if !regexp.MustCompile(`(?m)^FROM\s+docker\.io/library/fedora:44\s+AS\s+sandbox\s*$`).MatchString(source) {
+		t.Fatal("the runtime base must be the named stage `sandbox`")
+	}
+
+	full := lastStage(t, source)
+	if full.name != "full" {
+		t.Fatalf("the last stage must be `full`, got %q", full.name)
+	}
+	if !regexp.MustCompile(`(?m)^FROM\s+sandbox\s+AS\s+full\s*$`).MatchString(full.body) {
+		t.Fatal("the full stage must be built FROM sandbox")
+	}
+
+	// ARGs do not carry across stages, so `full` re-declares the username its
+	// USER and WORKDIR expand; ENTRYPOINT, CMD, ENV and the labels are
+	// inherited and must not be repeated.
+	body := instructionLines(full.body)
+	argAt := regexp.MustCompile(`(?m)^ARG\s+USERNAME=`).FindStringIndex(body)
+	userAt := regexp.MustCompile(`(?m)^USER\s+\$\{USERNAME\}\s*$`).FindStringIndex(body)
+	if argAt == nil || userAt == nil || userAt[0] < argAt[0] {
+		t.Fatal("the full stage must declare ARG USERNAME before USER ${USERNAME}")
+	}
+	if !regexp.MustCompile(`(?m)^WORKDIR\s+/home/\$\{USERNAME\}\s*$`).MatchString(body) {
+		t.Fatal("the full stage must restore WORKDIR /home/${USERNAME}")
+	}
+	for _, inherited := range []string{"ENTRYPOINT", "CMD", "ENV", "LABEL"} {
+		if regexp.MustCompile(`(?m)^` + inherited + `\b`).MatchString(body) {
+			t.Fatalf("the full stage must inherit %s from sandbox, not repeat it", inherited)
+		}
+	}
+
+	// The layers `full` adds must not widen the setuid policy the sandbox stage
+	// enforced, so it re-runs the check against the value sandbox recorded.
+	if !strings.Contains(body, `/usr/local/libexec/opencode-setuid-policy "$(cat /etc/opencode-nested-podman)"`) {
+		t.Fatal("the full stage must re-run opencode-setuid-policy over the layers it adds")
+	}
+}
+
+// TestMCPLayersInFullStage holds the MCP servers, their plugins and commands,
+// and the ai-devtools plugin in `full`: CI builds `sandbox` alone, so a layer
+// that reaches for the Go or Rust builder stage from there would pull those
+// compiles back into every CI run.
+func TestMCPLayersInFullStage(t *testing.T) {
+	source := readFile(t, "Containerfile")
+	sandbox := instructionLines(stageNamed(t, source, "sandbox"))
+	full := instructionLines(lastStage(t, source).body)
+
+	for _, builder := range []string{"mcp-builder", "aid-builder"} {
+		if strings.Contains(sandbox, builder) {
+			t.Fatalf("the sandbox stage must not reference %s", builder)
+		}
+	}
+
+	for _, moved := range []struct{ builder, destination string }{
+		{"aid-builder", "/opt/mcp/bin/aid"},
+		{"mcp-builder", "/opt/mcp/bin/code-graph-mcp"},
+		{"mcp-builder", "/opt/mcp/bin/debug-mcp"},
+		{"mcp-builder", "/opt/mcp/bin/search-mcp"},
+		{"mcp-builder", "/opt/opencode/plugins/code-graph"},
+		{"mcp-builder", "/opt/opencode/plugins/debug"},
+		{"mcp-builder", "/opt/opencode/plugins/search"},
+		{"aid-builder", "/opt/opencode/plugins/ai-devtools"},
+	} {
+		pattern := `(?m)^COPY\s+--from=` + regexp.QuoteMeta(moved.builder) + `\s+\S+\s+` +
+			regexp.QuoteMeta(moved.destination) + `\s*$`
+		if !regexp.MustCompile(pattern).MatchString(full) {
+			t.Errorf("the full stage must COPY %s from %s", moved.destination, moved.builder)
+		}
+	}
+
+	commands := regexp.MustCompile(`(?m)^COPY\s+--from=mcp-builder\s+\S+/commands/\*\.md\s+/opt/opencode/config/opencode/command/\s*$`).
+		FindAllString(full, -1)
+	if len(commands) != 2 {
+		t.Errorf("the full stage must COPY both MCP command sets into /opt/opencode/config/opencode/command/, found %d", len(commands))
+	}
+
+	// The binaries are re-chmodded where they land, and the directories the
+	// baked config names exist in `sandbox` already.
+	if !strings.Contains(full, "chmod 0755 /opt/mcp/bin/*") {
+		t.Error("the full stage must make the MCP binaries executable")
+	}
+	for _, directory := range []string{"/opt/mcp/bin", "/opt/opencode/plugins", "/opt/opencode/config/opencode/command"} {
+		if !strings.Contains(sandbox, directory) {
+			t.Errorf("the sandbox stage must keep %s, which the baked config names", directory)
+		}
+	}
 }
 
 func TestNestedPodman(t *testing.T) {
 	// The nested engine ships by default; the launcher detects it by label and
 	// the entrypoint prelude must wrap every command, including the CMD.
 	source := readFile(t, "Containerfile")
-	runtime := finalStage(t, source)
+	runtime := stageNamed(t, source, "sandbox")
 	args := groupValues(regexp.MustCompile(`(?m)^ARG\s+NESTED_PODMAN=(\S*)\s*$`).FindAllStringSubmatch(runtime, -1))
 	if !slices.Equal(args, []string{"1"}) {
-		t.Fatalf("final stage must declare ARG NESTED_PODMAN=1 exactly once, got %v", args)
+		t.Fatalf("the sandbox stage must declare ARG NESTED_PODMAN=1 exactly once, got %v", args)
 	}
 	labels := groupValues(regexp.MustCompile(`(?m)^LABEL\s+`+regexp.QuoteMeta(nestedLabel)+`="([^"]*)"\s*$`).FindAllStringSubmatch(runtime, -1))
 	if !slices.Equal(labels, []string{"${NESTED_PODMAN}"}) {
-		t.Fatalf(`final stage must LABEL %s="${NESTED_PODMAN}", got %v`, nestedLabel, labels)
+		t.Fatalf(`the sandbox stage must LABEL %s="${NESTED_PODMAN}", got %v`, nestedLabel, labels)
 	}
 	if policy.NestedPodmanLabel != nestedLabel {
 		t.Fatalf("launcher NESTED_PODMAN_LABEL must be %q", nestedLabel)
 	}
 	agentEnvLabels := groupValues(regexp.MustCompile(`(?m)^LABEL\s+`+regexp.QuoteMeta(agentEnvLabel)+`="([^"]*)"\s*$`).FindAllStringSubmatch(runtime, -1))
 	if !slices.Equal(agentEnvLabels, []string{"1"}) {
-		t.Fatalf(`final stage must LABEL %s="1", got %v`, agentEnvLabel, agentEnvLabels)
+		t.Fatalf(`the sandbox stage must LABEL %s="1", got %v`, agentEnvLabel, agentEnvLabels)
 	}
 	if policy.AgentEnvLabel != agentEnvLabel {
 		t.Fatalf("launcher AGENT_ENV_LABEL must be %q", agentEnvLabel)
@@ -485,20 +630,21 @@ func TestNestedPodman(t *testing.T) {
 		t.Fatalf("ENTRYPOINT drifted from %q: %v", expectedEntrypoint, parsed)
 	}
 	if !regexp.MustCompile(`(?m)^COPY\s+image/opencode-entrypoint\s.*/usr/local/libexec/\s*$`).MatchString(runtime) {
-		t.Fatal("final stage must COPY image/opencode-entrypoint to /usr/local/libexec/")
+		t.Fatal("the sandbox stage must COPY image/opencode-entrypoint to /usr/local/libexec/")
 	}
 	if !regexp.MustCompile(`(?m)^COPY\s+image/opencode-entrypoint\s.*opencode-agent-env\s.*/usr/local/libexec/\s*$`).MatchString(runtime) {
-		t.Fatal("final stage must COPY image/opencode-agent-env to /usr/local/libexec/")
+		t.Fatal("the sandbox stage must COPY image/opencode-agent-env to /usr/local/libexec/")
 	}
 	joinedRuntime := joinContinuations(runtime)
 	if !regexp.MustCompile(`chmod 0755 [^;\n]*/usr/local/libexec/opencode-agent-env`).MatchString(joinedRuntime) {
 		t.Fatal("the agent environment loader must be installed executable")
 	}
 
-	// The setuid policy runs in the base and again after the dev image's
-	// package installs, so neither image widens it.
+	// The setuid policy runs in the sandbox stage, again over the layers `full`
+	// adds (TestRuntimeStageLayout), and again after the dev image's package
+	// installs, so none of them widens it.
 	if !strings.Contains(runtime, `/usr/local/libexec/opencode-setuid-policy "${NESTED_PODMAN}"`) {
-		t.Fatal("final stage must run opencode-setuid-policy with NESTED_PODMAN")
+		t.Fatal("the sandbox stage must run opencode-setuid-policy with NESTED_PODMAN")
 	}
 	dev := readFile(t, "Containerfile.dev")
 	if !strings.Contains(dev, "/usr/local/libexec/opencode-setuid-policy") {

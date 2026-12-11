@@ -1,4 +1,5 @@
-# Release: a v* tag builds the base image with the Containerfile's default
+# Release: a v* tag builds the full base image (the Containerfile's `full`
+# stage, with the MCP servers and plugins) with the Containerfile's default
 # user, gates it on the checks and the live nested smoke test, and only then
 # publishes it to GHCR.
 name: Release
@@ -71,10 +72,20 @@ jobs:
       # defaults (1000:1000, dev) are the published image user, and the
       # launcher maps any host user onto it with
       # --userns=keep-id:uid=...,gid=... from the image's labels.
-      - name: Build base image
+      #
+      # --target full is the Containerfile's last stage, and so its default:
+      # naming it keeps the release on the image that ships the MCP servers,
+      # their plugins and the ai-devtools plugin, not the bare sandbox stage.
+      #
+      # --squash-all publishes one layer: the build's caching layers, and every
+      # duplicate copy of a file a later chmod leaves behind, collapse into the
+      # filesystem the image ends with. The labels and tags are unchanged.
+      - name: Build the full base image
         run: |
           podman build \
             --platform linux/amd64 \
+            --target full \
+            --squash-all \
             --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --label "org.opencontainers.image.version=${GITHUB_REF_NAME}" \
