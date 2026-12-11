@@ -1,0 +1,117 @@
+# Release: a v* tag builds the base image with the Containerfile's default
+# user, gates it on the checks and the live nested smoke test, and only then
+# publishes it to GHCR.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  # One queue for every release: the latest-tag decision reads the repository's
+  # tags, so two runs must not race.
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build, test and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      # fetch-depth: 0 fetches every tag, which the latest-tag decision reads.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Validate the tag
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          # v* also matches v1.2.3+build.1, but '+' is not valid in an OCI tag,
+          # so refuse anything but vMAJOR.MINOR.PATCH with an optional
+          # -prerelease before building.
+          if ! printf '%s' "$REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::tag '${REF_NAME}' is not a release tag: use vMAJOR.MINOR.PATCH with an optional -prerelease; build metadata (+...) is not valid in an OCI tag"
+            exit 1
+          fi
+      - name: Host facts for nested mode
+        run: |
+          podman version
+          echo "subuid: $(grep "^$(id -un):" /etc/subuid || echo none)"
+          echo "subgid: $(grep "^$(id -un):" /etc/subgid || echo none)"
+          stat -fc %T /sys/fs/cgroup
+          cat "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers" 2>/dev/null || echo "no user cgroup delegation info"
+      - name: Resolve the registry reference
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          # GHCR requires a lower-case path; the repository may not be.
+          echo "IMAGE=ghcr.io/$(printf '%s' "$REPOSITORY" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+          echo "SHA8=${GITHUB_SHA:0:8}" >> "$GITHUB_ENV"
+      - name: Decide whether latest moves
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          # latest belongs to the highest stable v* tag in the repository, so a
+          # pre-release, a re-run of an older tag, or a tag pushed after a newer
+          # one cannot roll it back. A pre-release suffix is a '-'.
+          highest=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
+          if [ "$REF_NAME" = "$highest" ]; then
+            echo "PUSH_LATEST=true" >> "$GITHUB_ENV"
+            echo "latest moves: ${REF_NAME} is the highest stable tag"
+          else
+            echo "PUSH_LATEST=false" >> "$GITHUB_ENV"
+            echo "latest stays: ${REF_NAME} is not the highest stable tag (highest: ${highest:-none})"
+          fi
+      # No USER_UID/USER_GID/USERNAME build arguments: the Containerfile's
+      # defaults (1000:1000, dev) are the published image user, and the
+      # launcher maps any host user onto it with
+      # --userns=keep-id:uid=...,gid=... from the image's labels.
+      - name: Build base image
+        run: |
+          podman build \
+            --platform linux/amd64 \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.version=${GITHUB_REF_NAME}" \
+            -t localhost/opencode2:latest \
+            -t "${IMAGE}:${GITHUB_REF_NAME}" \
+            -t "${IMAGE}:${SHA8}" \
+            -f Containerfile .
+      # A changed default, or a build that passed USER_UID/USER_GID, must not
+      # reach the registry: the documented image user is dev:1000:1000.
+      - name: Assert the default image user
+        run: |
+          user=$(podman image inspect \
+            --format '{{ index .Labels "io.opencode.image-uid" }}:{{ index .Labels "io.opencode.image-gid" }}' \
+            localhost/opencode2:latest)
+          echo "image user: ${user}"
+          [ "${user}" = "1000:1000" ]
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: go test ./...
+      # The smoke test skips (exit 0) when podman or the image is missing; here
+      # both exist, so a skip is a failure. pipefail keeps a failing test from
+      # being masked by tee.
+      - name: Nested smoke
+        run: |
+          set -o pipefail
+          go test -v -count=1 -tags smoke ./internal/smoke | tee smoke.log
+          grep -q '^nested-smoke: PASS' smoke.log
+      - name: Log in to GHCR
+        run: |
+          printf '%s' "${{ secrets.GITHUB_TOKEN }}" | podman login ghcr.io -u ${{ github.actor }} --password-stdin
+      - name: Push
+        run: |
+          podman push "${IMAGE}:${GITHUB_REF_NAME}"
+          podman push "${IMAGE}:${SHA8}"
+          if [ "${PUSH_LATEST}" = true ]; then
+            podman tag "${IMAGE}:${GITHUB_REF_NAME}" "${IMAGE}:latest"
+            podman push "${IMAGE}:latest"
+          fi
