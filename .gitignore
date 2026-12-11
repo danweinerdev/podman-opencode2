@@ -7,11 +7,11 @@ node_modules/
 .cache/
 .testtmp/
 
-__pycache__/
-*.__pycache__
-.mypy_cache/
-.pytest_cache/
-.ruff_cache/
+# Machine-local sandbox overlay: per-checkout mounts, never committed
+.opencode-sandbox.local.json
+
+# Built binaries (make launcher)
+/bin/
 
 # Logs
 *.log
