@@ -23,9 +23,9 @@
 # (~/.local/share|state, ~/.cache); no host state is assumed.
 
 # ---------------------------------------------------------------------------
-# Stage 1: exact Go toolchain (1.26.10) for the aid CLI
+# Stage 1: exact Go toolchain for the aid CLI
 # ---------------------------------------------------------------------------
-FROM docker.io/library/golang:1.27.5-bookworm AS aid-builder
+FROM docker.io/library/golang:1.26.11-bookworm AS aid-builder
 
 ENV GOFLAGS=-buildvcs=false
 
@@ -51,7 +51,22 @@ RUN set -eux; \
         /opt/build/ai-devtools-plugin/.opencode-plugin/
 
 # ---------------------------------------------------------------------------
-# Stage 2: builder-only Rust toolchains for the Rust MCP servers
+# Stage 2: the same Go toolchain builds the host-side launcher
+# ---------------------------------------------------------------------------
+FROM docker.io/library/golang:1.26.11-bookworm AS launcher-builder
+
+# Only the launcher's own module is copied in: the image carries the compiled
+# binary, never the Go sources. go.mod/go.sum come first so the module cache
+# layer survives edits to the code below.
+WORKDIR /opt/build/launcher
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
+RUN CGO_ENABLED=0 go build -trimpath -o /opt/build/bin/opencode-container ./cmd/opencode-container
+
+# ---------------------------------------------------------------------------
+# Stage 3: builder-only Rust toolchains for the Rust MCP servers
 # ---------------------------------------------------------------------------
 FROM docker.io/library/fedora:44 AS mcp-builder
 
@@ -127,7 +142,7 @@ RUN set -eux; \
     cp -a .opencode-plugin /opt/build/search-plugin/
 
 # ---------------------------------------------------------------------------
-# Stage 3: final runtime image
+# Stage 4: final runtime image
 # ---------------------------------------------------------------------------
 FROM docker.io/library/fedora:44
 
@@ -201,8 +216,10 @@ RUN set -eux; \
     chmod 0755 /usr/local/bin/claude; \
     [ "$(claude --version)" = "${CLAUDE_CODE_VERSION} (Claude Code)" ]
 
-# Create an unprivileged user whose UID/GID match the host caller so
-# bind-mounted workspace files keep correct ownership under --userns=keep-id.
+# Create the unprivileged image user. The launcher maps the host user onto
+# these ids (--userns=keep-id:uid=,gid= from the image-user labels set at the
+# end of this stage), so bind-mounted workspace files keep correct ownership on
+# any host.
 RUN set -eux; \
     if ! getent group "${USER_GID}" >/dev/null; then \
         groupadd --gid "${USER_GID}" "${USERNAME}"; \
@@ -312,7 +329,7 @@ COPY plugins/sandbox/skills /opt/opencode/plugins/sandbox/skills
 # Host-side sandbox templates are readable by the baked setup skill. They are
 # copied into a mounted workspace for the user to run after leaving the image.
 RUN mkdir -p /opt/opencode/sandbox
-COPY bin/opencode-container /opt/opencode/sandbox/opencode-container
+COPY --from=launcher-builder /opt/build/bin/opencode-container /opt/opencode/sandbox/opencode-container
 COPY examples/opencode-sandbox.json.example /opt/opencode/sandbox/.opencode-sandbox.json.example
 COPY examples/local-providers.json.example /opt/opencode/sandbox/local-providers.json.example
 RUN chmod 0755 /opt/opencode/sandbox/opencode-container \
@@ -369,6 +386,10 @@ LABEL io.opencode.nested-podman="${NESTED_PODMAN}"
 # image built before project-env delivery would run the agent without its
 # configured variables.
 LABEL io.opencode.agent-env="1"
+# The image user's ids: the launcher maps the host user onto them with
+# --userns=keep-id:uid=...,gid=..., so a prebuilt image runs as its own user
+# whatever the host uid is.
+LABEL io.opencode.image-uid="${USER_UID}" io.opencode.image-gid="${USER_GID}"
 
 USER ${USERNAME}
 WORKDIR /home/${USERNAME}

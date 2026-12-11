@@ -12,12 +12,11 @@
 #                      CONTAINER_HOST in host mode; only an engine-free base
 #                      gets a `podman` symlink to podman-remote. Note that
 #                      `containers: true` selects nested, not host.
-#   - Python tooling : a venv at /opt/dev/venv with ruff and mypy pinned to
-#                      the versions used in this repository (Fedora 44 ships
-#                      the venv module in python3-libs, already in the base).
-#                      The venv's bin is prepended to PATH and the venv is
-#                      owned by the image user so extra packages can be
-#                      pip-installed during a session.
+#   - Go tooling     : the Fedora `golang` toolchain, plus `golangci-lint` at
+#                      the same pinned release CI uses (GOLANGCI_LINT_VERSION),
+#                      so the launcher, its tests and the image-contract tests
+#                      build, vet and lint here exactly as in CI
+#                      (make launcher / make test / make lint).
 #   - make           : for the repository's Makefile targets.
 #
 # The base image must already exist locally before building this one.
@@ -28,9 +27,11 @@
 #
 # or simply: make build   # does both, in order
 #
-# .opencode-sandbox.json points the launcher at this image, so
-# `./bin/opencode-container` will build it automatically on first use
-# (as long as the base image is present).
+# The launcher these targets exercise is not baked here: build it from this
+# checkout with `make launcher` (bin/opencode-container) or
+# `go install github.com/danweinerdev/podman-opencode2/cmd/opencode-container@latest`.
+# .opencode-sandbox.json points it at this image, so it builds the image
+# automatically on first use (as long as the base image is present).
 
 ARG BASE_IMAGE=opencode2:latest
 FROM ${BASE_IMAGE}
@@ -38,8 +39,9 @@ FROM ${BASE_IMAGE}
 # The launcher always passes these build-args to every build. The base
 # Containerfile uses them to create the image user; here we only declare
 # them so (a) the build does not warn about unused build-args and (b) the
-# venv can be chowned to the inherited user. Restoring the user numerically
-# (UID:GID) avoids depending on the username the base image was built with.
+# `USER` line below can switch back to the inherited user by name. Restoring
+# the user numerically (UID:GID) avoids depending on the username the base
+# image was built with.
 ARG USER_UID=1000
 ARG USER_GID=1000
 ARG USERNAME=dev
@@ -48,26 +50,30 @@ ARG USERNAME=dev
 # itself is never an image build input; it is mounted read-only only at runtime.
 ARG LOCAL_PROVIDERS_SHA256=absent
 
+# The golangci-lint release, kept equal to GOLANGCI_LINT_VERSION in
+# .github/workflows/ci.yml (Renovate updates both).
+ARG GOLANGCI_LINT_VERSION=v2.16.0
+
 # The base image ends as its unprivileged image user; package installs run
-# as root and the user is restored before the smoke check below.
+# as root and the user is restored at the end of this file.
 USER root
 
-COPY ./requirements.txt /opt/dev/
 RUN set -ex; \
     dnf install -y --setopt=install_weak_deps=False \
-        python3-pip podman-remote make; \
+        python3-pip podman-remote make golang; \
     \
     command -v podman >/dev/null 2>&1 \
         || ln -s "$(command -v podman-remote)" /usr/local/bin/podman; \
     command -v getcap >/dev/null; \
+    command -v go >/dev/null; \
+    GOBIN=/usr/local/bin GOPATH=/tmp/gopath GOCACHE=/tmp/gocache \
+        go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"; \
+    rm -rf /tmp/gopath /tmp/gocache; \
+    golangci-lint version; \
     python3 -m pip install --no-cache-dir --root-user-action ignore \
         podman-compose==1.6.0; \
     \
-    dnf clean all; \
-    python3 -m pip install --no-cache-dir --root-user-action ignore \
-        -r /opt/dev/requirements.txt; \
-    \
-    chown -R "${USER_UID}:${USER_GID}" /opt/dev
+    dnf clean all
 
 # Packages installed here must not widen the base's setuid policy.
 RUN /usr/local/libexec/opencode-setuid-policy "$(cat /etc/opencode-nested-podman)"
