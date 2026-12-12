@@ -167,7 +167,7 @@ ARG USERNAME=dev
 # renovate: datasource=npm depName=@opencode/cli
 ARG OPENCODE2_VERSION=2.5.1
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.341
+ARG CLAUDE_CODE_VERSION=2.1.346
 # This opaque cache key records only the launcher-validated host catalog's
 # digest. The catalog bytes are never available to the image build.
 ARG LOCAL_PROVIDERS_SHA256=absent
