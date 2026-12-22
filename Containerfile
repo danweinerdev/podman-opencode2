@@ -45,7 +45,7 @@ ENV GOFLAGS=-buildvcs=false
 # The build passes -X main.version=<package.json version>, the same ldflag its
 # Makefile release target uses, so `aid version` reports the plugin version.
 # renovate: repo=danweinerdev/ai-devtools branch=main
-ARG AI_DEVTOOLS_REF=fe13c037a464bb2c3a5746c97d71be646be7d63d
+ARG AI_DEVTOOLS_REF=ea3aafc3e1b7fcfed803f185163644e90241f7e4
 RUN set -eux; \
     git clone --filter=blob:none --no-tags \
         https://github.com/danweinerdev/ai-devtools.git /tmp/ai-devtools; \
@@ -167,7 +167,7 @@ ARG USERNAME=dev
 # renovate: datasource=npm depName=@opencode/cli
 ARG OPENCODE2_VERSION=2.6.6
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.354
+ARG CLAUDE_CODE_VERSION=2.1.355
 # This opaque cache key records only the launcher-validated host catalog's
 # digest. The catalog bytes are never available to the image build.
 ARG LOCAL_PROVIDERS_SHA256=absent
