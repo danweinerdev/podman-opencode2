@@ -500,14 +500,35 @@ func instructionLines(body string) string {
 	return out.String()
 }
 
+// TestSharedFedoraBase holds package upgrades in one place: `fedora-base` is the
+// only stage that pulls Fedora or upgrades it, and the other Fedora stages start
+// from it.
+func TestSharedFedoraBase(t *testing.T) {
+	source := instructionLines(readFile(t, "Containerfile"))
+	pulls := regexp.MustCompile(`(?m)^FROM\s+\S*fedora:.*$`).FindAllString(source, -1)
+	if !slices.Equal(pulls, []string{"FROM docker.io/library/fedora:44 AS fedora-base"}) {
+		t.Fatalf("only fedora-base may start from a Fedora image, got %q", pulls)
+	}
+	upgradeRE := regexp.MustCompile(`\bdnf\s+(?:-\S+\s+)*(?:upgrade|update)\b`)
+	if count := len(upgradeRE.FindAllString(source, -1)); count != 1 {
+		t.Fatalf("expected exactly one dnf upgrade, found %d", count)
+	}
+	if !upgradeRE.MatchString(stageNamed(t, source, "fedora-base")) {
+		t.Fatal("the dnf upgrade must be in fedora-base")
+	}
+	if !regexp.MustCompile(`(?m)^FROM\s+fedora-base\s+AS\s+mcp-builder\s*$`).MatchString(source) {
+		t.Fatal("mcp-builder must be built FROM fedora-base")
+	}
+}
+
 // TestRuntimeStageLayout pins the two runtime stages: `sandbox` carries
 // everything the launcher and its policy need, and `full` — the last stage, and
 // so the image a default build produces — adds the MCP and ai-devtools layers
 // on top of it. CI builds `sandbox` alone.
 func TestRuntimeStageLayout(t *testing.T) {
 	source := readFile(t, "Containerfile")
-	if !regexp.MustCompile(`(?m)^FROM\s+docker\.io/library/fedora:44\s+AS\s+sandbox\s*$`).MatchString(source) {
-		t.Fatal("the runtime base must be the named stage `sandbox`")
+	if !regexp.MustCompile(`(?m)^FROM\s+fedora-base\s+AS\s+sandbox\s*$`).MatchString(source) {
+		t.Fatal("the runtime base must be the named stage `sandbox`, built FROM fedora-base")
 	}
 
 	full := lastStage(t, source)

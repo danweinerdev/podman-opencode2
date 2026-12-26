@@ -77,16 +77,39 @@ COPY internal/ ./internal/
 RUN CGO_ENABLED=0 go build -trimpath -o /opt/build/bin/opencode-container ./cmd/opencode-container
 
 # ---------------------------------------------------------------------------
-# Stage 3: builder-only Rust toolchains for the Rust MCP servers
+# Stage 3: updated Fedora base shared by every Fedora stage below
+#
+# The only place Fedora packages are upgraded: mcp-builder and sandbox both
+# start from this layer. The dnf installs in this file share one cache mount for
+# the repository metadata, so it is downloaded once rather than per install. The
+# mount is never part of an image layer, so no `dnf clean all` follows an
+# install; one would only empty the cache for the next.
+# sharing=locked keeps concurrent builds from deleting each other's packages.
+#
+# Upgrading a package re-applies its file capabilities, which the stock Fedora
+# image ships without (shadow-utils: newuidmap, newgidmap). The entrypoint
+# refuses an image with any, and opencode-setuid-policy gives those two setuid
+# instead, so the upgrade layer strips them.
 # ---------------------------------------------------------------------------
-FROM docker.io/library/fedora:44 AS mcp-builder
+FROM docker.io/library/fedora:44 AS fedora-base
 
-RUN dnf install -y --setopt=install_weak_deps=False \
+RUN --mount=type=cache,id=opencode2-fedora44-libdnf5,target=/var/cache/libdnf5,sharing=locked \
+    set -eux; \
+    dnf upgrade -y --setopt=install_weak_deps=False; \
+    getcap -r /usr 2>/dev/null | while read -r file _; do setcap -r "${file}"; done; \
+    [ -z "$(getcap -r /usr 2>/dev/null)" ]
+
+# ---------------------------------------------------------------------------
+# Stage 4: builder-only Rust toolchains for the Rust MCP servers
+# ---------------------------------------------------------------------------
+FROM fedora-base AS mcp-builder
+
+RUN --mount=type=cache,id=opencode2-fedora44-libdnf5,target=/var/cache/libdnf5,sharing=locked \
+    dnf install -y --setopt=install_weak_deps=False \
         ca-certificates curl git \
         gcc gcc-c++ make cmake pkgconf-pkg-config \
         openssl-devel zlib-devel \
-        rustup \
-    && dnf clean all
+        rustup
 
 # Each MCP repo carries a rust-toolchain.toml that auto-selects its pinned
 # channel when cargo runs inside the clone, so install both up front to avoid a
@@ -153,13 +176,13 @@ RUN set -eux; \
     cp -a .opencode-plugin /opt/build/search-plugin/
 
 # ---------------------------------------------------------------------------
-# Stage 4: sandbox runtime image — everything the launcher and its policy need
+# Stage 5: sandbox runtime image — everything the launcher and its policy need
 #
 # `make sandbox` builds this stage alone and CI runs the smoke test against it:
 # it holds what the launcher and its policy need, without the MCP server and
 # ai-devtools builds that `full` adds on top.
 # ---------------------------------------------------------------------------
-FROM docker.io/library/fedora:44 AS sandbox
+FROM fedora-base AS sandbox
 
 ARG USER_UID=1000
 ARG USER_GID=1000
@@ -175,7 +198,8 @@ ARG LOCAL_PROVIDERS_SHA256=absent
 # Runtime + debug utilities. Node 24 powers the OpenCode2 CLI npm package; lldb
 # ships the lldb-dap provider the debug MCP server spawns. No Go/Rust/Cargo
 # toolchain is installed here.
-RUN dnf install -y --setopt=install_weak_deps=False \
+RUN --mount=type=cache,id=opencode2-fedora44-libdnf5,target=/var/cache/libdnf5,sharing=locked \
+    dnf install -y --setopt=install_weak_deps=False \
         ca-certificates curl wget git gnupg2 \
         nodejs24 nodejs24-npm \
         jq ripgrep fd-find less vim nano ShellCheck \
@@ -190,8 +214,7 @@ RUN dnf install -y --setopt=install_weak_deps=False \
     && command -v getcap >/dev/null \
     && command -v setcap >/dev/null \
     && git --version \
-    && shellcheck --version \
-    && dnf clean all; \
+    && shellcheck --version; \
     python3 -m pip install --no-cache-dir --root-user-action ignore \
         PyYAML;
 
@@ -273,12 +296,12 @@ RUN install -d -m 0755 -o "${USER_UID}" -g "${USER_GID}" /var/lib/opencode-data
 # graph root lives on the launcher's per-project volume at
 # /var/lib/opencode-containers (native overlay; no /dev/fuse needed).
 ARG NESTED_PODMAN=1
-RUN set -eux; \
+RUN --mount=type=cache,id=opencode2-fedora44-libdnf5,target=/var/cache/libdnf5,sharing=locked \
+    set -eux; \
     case "${NESTED_PODMAN}" in 0|1) ;; *) echo "NESTED_PODMAN must be 0 or 1" >&2; exit 1 ;; esac; \
     if [ "${NESTED_PODMAN}" = 1 ]; then \
         dnf install -y --setopt=install_weak_deps=False \
             podman crun conmon netavark aardvark-dns passt util-linux; \
-        dnf clean all; \
         command -v setpriv >/dev/null; \
         subid_ranges() { \
             id="$1"; \
@@ -406,7 +429,7 @@ ENTRYPOINT ["/usr/local/libexec/opencode-entrypoint"]
 CMD ["opencode2", "--standalone", "--auto"]
 
 # ---------------------------------------------------------------------------
-# Stage 5: full image — the sandbox plus the MCP servers and ai-devtools
+# Stage 6: full image — the sandbox plus the MCP servers and ai-devtools
 #
 # The last stage, so a plain `podman build -f Containerfile .` produces it: the
 # image people run (`make base`, `make build`) and the one the release
