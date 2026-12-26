@@ -372,8 +372,11 @@ reject unknown top-level fields and may silently ignore `seccomp`, leaving the
 engine default in effect. It is deliberately separate from `runtime_args`, whose
 security-option filtering remains unchanged.
 
-The baked OpenCode config and plugin directories stay root-owned. Project
-`opencode.json` files and external Claude/agent skill scans are disabled.
+The baked OpenCode plugin and global config directories stay root-owned. The
+main config, `/etc/opencode/container-config.json`, is writable by the image
+user so a session can change its own settings, including its permission rules.
+Edits are lost when the container exits. Project `opencode.json` files and
+external Claude/agent skill scans are disabled.
 The standalone server exits with the foreground CLI.
 
 Host OpenCode application state and `.agents`, `.claude`, and `.mcp` directories

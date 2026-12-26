@@ -111,7 +111,7 @@ See [Containerfile](../Containerfile) for dependency versions and source refs.
 | `/opt/opencode/config/opencode/agent/` | Root-owned agent directory; the ai-devtools plugin registers its agents at load time |
 | `/opt/opencode/config/opencode/command/` | Code-graph slash commands |
 | `/opt/opencode/config/opencode/opencode.json` | Optional local-provider catalog mount |
-| `/etc/opencode/container-config.json` | Baked config selected by `OPENCODE_CONFIG` |
+| `/etc/opencode/container-config.json` | Baked config selected by `OPENCODE_CONFIG`; owned by the image user, so a session can edit it |
 | `/etc/opencode/container-config.schema.json` | Schema for the pinned container config |
 | `/usr/local/libexec/` | `opencode-entrypoint` (the image `ENTRYPOINT`), `opencode-agent-env` (the loader that applies the agent environment file after the drop), and `opencode-setuid-policy` |
 | `/etc/opencode-nested-podman` | `1` when the image ships the nested Podman engine, `0` otherwise |
