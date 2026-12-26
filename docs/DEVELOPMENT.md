@@ -105,6 +105,7 @@ See [Containerfile](../Containerfile) for dependency versions and source refs.
 | --- | --- |
 | `/opt/mcp/bin/` | `code-graph-mcp`, `debug-mcp`, `search-mcp`, and `aid`, all on `PATH` |
 | `/usr/local/bin/claude` | The pinned Claude Code CLI (auto-update disabled) |
+| `/usr/local/bin/claude-login` | [`tools/claude-login`](../tools/claude-login): signs in to Claude Code and connects OpenCode's `claude-agent` provider; `CLAUDE_CONFIG_DIR` keeps the login on the data volume |
 | `/opt/opencode/plugins/` | code-graph, debug, search, the ai-devtools plugin, and the sandbox skills |
 | `/opt/opencode/sandbox/` | Launcher and sandbox setup templates |
 | `/opt/opencode/config/opencode/agent/` | Root-owned agent directory; the ai-devtools plugin registers its agents at load time |

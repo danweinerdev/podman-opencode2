@@ -95,6 +95,25 @@ Interactive provider logins and sessions persist in this project's named volume.
 The launcher does not import host OpenCode application state by default. See
 [saved state](SANDBOX.md#saved-state) before moving a project or sharing a volume.
 
+### Sign in to Claude Agent
+
+To use a Claude login with OpenCode's `claude-agent` provider, open a shell in
+the project's container and run `claude-login`:
+
+```sh
+opencode-container shell
+claude-login
+```
+
+It runs `claude auth login`, passing on any arguments (such as `--console`), then
+connects `claude-agent` in OpenCode. `opencode-container run claude-login` does
+the same without the shell.
+
+The image sets `CLAUDE_CONFIG_DIR` to `/var/lib/opencode-data/claude`, so the
+login stays in the project's volume and is needed once per volume. It is lost on
+exit when `persistence.data_volume` is `""`. Overriding `CLAUDE_CONFIG_DIR` in
+`env.set` moves it; a directory outside a volume or mount does not persist.
+
 ### Seed credentials from the host
 
 Opt in per project with:
