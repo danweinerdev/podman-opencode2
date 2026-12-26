@@ -1,0 +1,18 @@
+#!/bin/sh
+# claude-login — sign in to Claude Code and connect OpenCode's claude-agent
+# provider to that login. Arguments go to `claude auth login`.
+#
+# The image sets CLAUDE_CONFIG_DIR to the same directory, so the `claude` that
+# OpenCode starts finds the login this saves on the data volume.
+set -eu
+
+export CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-/var/lib/opencode-data/claude}"
+
+claude auth login "$@"
+
+# `claude auth login --help` succeeds without signing in.
+claude auth status >/dev/null 2>&1 || {
+    echo 'claude-login: not signed in; claude-agent was not connected' >&2
+    exit 1
+}
+exec opencode2 --standalone auth login claude-agent

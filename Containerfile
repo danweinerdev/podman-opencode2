@@ -16,6 +16,7 @@
 # Full-image layout:
 #   /opt/mcp/bin/<code-graph-mcp|debug-mcp|search-mcp|aid>  MCP + aid binaries (on PATH)
 #   /usr/local/bin/claude                                   Claude Code CLI (on PATH)
+#   /usr/local/bin/claude-login                             Claude login kept on the data volume
 #   /opt/opencode/plugins/<code-graph|debug|search>         OpenCode skills/plugin assets
 #   /opt/opencode/plugins/ai-devtools                       aid plugin (agents, skills, TUI)
 #   /opt/opencode/plugins/sandbox/skills                    sandbox skills
@@ -349,6 +350,10 @@ RUN set -eux; \
     chmod 0444 /etc/opencode-nested-podman; \
     /usr/local/libexec/opencode-setuid-policy "${NESTED_PODMAN}"
 
+# claude-login signs the Claude Code CLI in and connects OpenCode's claude-agent
+# provider. Its login is kept in CLAUDE_CONFIG_DIR, set below.
+COPY --chmod=0755 tools/claude-login /usr/local/bin/claude-login
+
 # --- Baked binaries (on PATH via /opt/mcp/bin) -------------------------------
 # The binaries come from the builder stages into the `full` stage below. The
 # directory exists here because the image's PATH and baked config name it.
@@ -402,11 +407,16 @@ RUN chmod 0755 /opt/opencode/config/opencode \
 # disable: its skill sources are the config directory, the config's `skills`
 # entries, and the image user's (empty) home, so no further skill-scan
 # switches exist.
+#
+# CLAUDE_CONFIG_DIR keeps Claude Code's login on the launcher's data volume: its
+# default, ~/.claude, is lost with the container. It is set for the whole image
+# so claude-login and the `claude` OpenCode starts use the same directory.
 ENV OPENCODE_CONFIG=/etc/opencode/container-config.json \
     XDG_CONFIG_HOME=/opt/opencode/config \
     OPENCODE_DISABLE_PROJECT_CONFIG=1 \
     OPENCODE_DISABLE_AUTOUPDATE=1 \
     DISABLE_AUTOUPDATER=1 \
+    CLAUDE_CONFIG_DIR=/var/lib/opencode-data/claude \
     PATH=/opt/mcp/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # Changing the host catalog changes this metadata layer when a sandbox image is

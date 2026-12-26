@@ -354,6 +354,23 @@ func TestClaudeCodeVersion(t *testing.T) {
 	}
 }
 
+// TestClaudeLogin holds claude-login in the sandbox stage, which full inherits,
+// and Claude's config directory, in the image and as the script's fallback, on
+// the volume the launcher mounts.
+func TestClaudeLogin(t *testing.T) {
+	runtime := instructionLines(stageNamed(t, readFile(t, "Containerfile"), "sandbox"))
+	if !strings.Contains(runtime, "COPY --chmod=0755 tools/claude-login /usr/local/bin/claude-login\n") {
+		t.Fatal("the sandbox stage must install tools/claude-login in /usr/local/bin, mode 0755")
+	}
+	dir := policy.OpencodeDataMount + "/claude"
+	if !strings.Contains(runtime, "    CLAUDE_CONFIG_DIR="+dir+" \\\n") {
+		t.Fatalf("the sandbox stage must set CLAUDE_CONFIG_DIR=%s", dir)
+	}
+	if !strings.Contains(readFile(t, "tools/claude-login"), "${CLAUDE_CONFIG_DIR:-"+dir+"}") {
+		t.Fatalf("claude-login must default CLAUDE_CONFIG_DIR to %s", dir)
+	}
+}
+
 func TestAIDevtoolsRef(t *testing.T) {
 	source := readFile(t, "Containerfile")
 	match := regexp.MustCompile(`(?m)^ARG\s+AI_DEVTOOLS_REF=(\S+)\s*$`).FindStringSubmatch(source)
