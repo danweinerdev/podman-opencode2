@@ -12,7 +12,7 @@
 # Why strip everything else, always: nothing in the sandbox uses sudo, su,
 # passwd, mount, and the rest (the image user has no password, and the launcher
 # never relies on them). Each one is a path to container root, which can
-# rewrite the root-owned baked policy (/opt/opencode, /etc/opencode). In nested
+# rewrite the root-owned baked files (/opt/opencode, /usr/local/libexec). In nested
 # mode the bounding set also holds CAP_SYS_ADMIN, which every setuid-root binary
 # would inherit. Derived images re-run this after installing packages.
 set -eu

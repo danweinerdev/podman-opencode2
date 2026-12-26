@@ -429,6 +429,17 @@ func TestPolicyAssetPermissions(t *testing.T) {
 	}
 }
 
+// TestMainConfigWritable pins the one baked config a session may edit: the
+// image user owns container-config.json, and nothing else under /etc/opencode.
+func TestMainConfigWritable(t *testing.T) {
+	source := strings.ReplaceAll(readFile(t, "Containerfile"), "\\\n", " ")
+	owned := regexp.MustCompile(`(?m)\bchown\b[^\n&;]*/etc/opencode[^\n&;]*`).FindAllString(source, -1)
+	want := `chown "${USER_UID}:${USER_GID}" /etc/opencode/container-config.json`
+	if len(owned) != 1 || strings.TrimSpace(owned[0]) != want {
+		t.Fatalf("Containerfile must hand the image user exactly the main config (%s), found %q", want, owned)
+	}
+}
+
 func TestRuntimeTools(t *testing.T) {
 	source := readFile(t, "Containerfile")
 	runtime := stageNamed(t, source, "sandbox")

@@ -24,7 +24,7 @@
 #   /opt/opencode/config/opencode/opencode.json    optional runtime-mounted local providers
 #   /opt/opencode/config/opencode/agent/          root-owned agent dir (plugin registers agents)
 #   /opt/opencode/config/opencode/command/*.md    baked slash commands
-#   /etc/opencode/container-config.json           baked OPENCODE_CONFIG
+#   /etc/opencode/container-config.json           baked OPENCODE_CONFIG, writable by the image user
 #   /etc/opencode/container-config.schema.json    pinned config schema
 #
 # The sandbox stage ships the same files minus the `/opt/mcp/bin` binaries and
@@ -390,7 +390,11 @@ RUN printf '{}\n' > /opt/opencode/config/opencode/opencode.json \
 # --- Baked OPENCODE_CONFIG ---------------------------------------------------
 COPY container-config.json /etc/opencode/container-config.json
 COPY container-config.schema.json /etc/opencode/container-config.schema.json
-RUN chmod 0644 /etc/opencode/container-config.json /etc/opencode/container-config.schema.json
+# The image user owns this one file, so a session can change its own settings,
+# permission rules included; edits are lost with the container. The directory
+# and the schema stay root-owned: write the file in place, never by rename.
+RUN chmod 0644 /etc/opencode/container-config.json /etc/opencode/container-config.schema.json \
+    && chown "${USER_UID}:${USER_GID}" /etc/opencode/container-config.json
 
 # Standalone mode keeps its private server on stdio and writes no service
 # metadata beside the global policy assets, so the complete XDG config tree can
@@ -399,7 +403,7 @@ RUN chmod 0755 /opt/opencode/config/opencode \
         /opt/opencode/config/opencode/agent \
         /opt/opencode/config/opencode/command
 
-# Encapsulation: the baked config is authoritative and project config is
+# Encapsulation: the main config is authoritative and project config is
 # disabled so the container never reaches for host state. Data/state/cache
 # default to the image user's home. OPENCODE_DISABLE_PROJECT_CONFIG keeps the
 # runtime from reading project configs (and their .claude/.agents trees) from

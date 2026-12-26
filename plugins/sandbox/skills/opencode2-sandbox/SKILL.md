@@ -169,6 +169,14 @@ the launcher from the host workspace root.
   key, while its runtime contents take effect immediately on the next launch.
   Removing the file removes the mount on the next launch. Secrets belong in
   Podman secrets rather than this catalog.
+- A session can change its own OpenCode settings (MCP servers, plugins, skills,
+  permissions) in `/etc/opencode/container-config.json`. Do so only when the
+  user asks. The edit is lost when the container exits; a lasting change belongs
+  in the image's `container-config.json` and needs a rebuild. Only the file is
+  writable, not its directory, so `sed -i` and write-then-rename fail: edit a
+  copy under `/tmp`, check it with `jq empty`, then `cp` it over the original.
+  OpenCode rejects a malformed file as a whole, which drops the MCP servers and
+  plugins it configures.
 - `seccomp` controls syscall filtering for the main sandbox only. Missing or
   `null` emits no seccomp flag and preserves the container engine default;
   `"unconfined"` emits `--security-opt seccomp=unconfined`, disabling syscall
