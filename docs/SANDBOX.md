@@ -27,6 +27,7 @@ adapt its secret selections and volume name before using it.
 | `schema_version` | Use `1`. |
 | `image` | Image to run; defaults to `opencode2:latest`. |
 | `build` | Optional local build: `containerfile`, `context`, and string-valued `args`. The Containerfile defaults to `Containerfile`; context defaults to its directory. |
+| `build.ssh_agent` | When `true`, opt in to image builds that use the host's SSH agent. Each such build must also be authorized with `build --ssh-agent`. Defaults to `false`; a non-boolean value is rejected. See [SSH agent in builds](#ssh-agent-in-builds). |
 | `workspace` | Directory to mount; defaults to the launch directory. |
 | `workdir` | Starting directory inside the workspace. Relative paths are supported. |
 | `containers` | Container-engine access: `"nested"` (the default; a rootless engine inside the sandbox), `"host"` (mount the host's Podman/Docker socket), or `false` (no engine). `true` is an alias for `"nested"`. See [container access](#container-access). |
@@ -90,6 +91,175 @@ Environment names and `env.pass` are never expanded.
 after the entry has passed every check; a refused entry creates nothing. An
 existing source is used as it is, directory or not, and without `create` a
 missing source still stops the launch.
+
+## SSH agent in builds
+
+A Containerfile that fetches private repositories over SSH can use the host's
+SSH agent during the build. It takes two steps, and neither works alone.
+
+The project opts in with `build.ssh_agent`:
+
+```json
+{
+  "build": {
+    "containerfile": "Containerfile",
+    "ssh_agent": true
+  }
+}
+```
+
+You then authorize each build on the host:
+
+```sh
+opencode-container build --ssh-agent
+opencode-container build --force --ssh-agent # even if the image exists
+```
+
+The config and the Containerfile are workspace files, which a sandbox session can
+edit, so they cannot forward your agent by themselves. Bare
+`opencode-container`, `run`, `shell`, and `build` without the flag never forward
+it. When one of them needs to build an image for a project that opts in, it
+stops before the build:
+
+```text
+opencode-container: the image needs building and build.ssh_agent is true, but the SSH agent is only forwarded when you authorize it: run opencode-container build --ssh-agent, or use a GitHub token with opencode-container build --github-auth (repeat any --image or --force)
+```
+
+Build the image once with either flag, and launches then work normally until
+another build is due. `--ssh-agent` is refused when the project does not opt in,
+and it cannot be combined with `--github-auth`.
+
+For an authorized build, the launcher adds `--ssh default` to `podman build`,
+which offers the agent at `SSH_AUTH_SOCK` to the build. Only a `RUN` instruction
+that asks for an SSH mount can reach it:
+
+```dockerfile
+RUN --mount=type=ssh git clone git@example.com:team/private.git
+```
+
+The build image needs an SSH client and the server's host key in `known_hosts`;
+the launcher supplies neither.
+
+When an authorized build is due, `SSH_AUTH_SOCK` must name a socket, or the
+launcher refuses before starting the build:
+
+```text
+opencode-container: --ssh-agent: SSH_AUTH_SOCK is not set; start an SSH agent and retry
+```
+
+The launcher checks that the path is a socket, not that an agent answers or
+holds the right key. When the image already exists and nothing is built, neither
+the flag nor an agent is needed. Changing `build.ssh_agent` does not rebuild an existing image;
+use `build --force`.
+
+**Authorize this only for a Containerfile you trust,** and review it, the config
+and any scripts it runs before each `build --ssh-agent`. Private keys stay in the
+agent and are not copied into the image, but while a `RUN` instruction with an
+SSH mount is running, any code it executes, including dependency install
+scripts, can ask the agent to sign with every key it holds. That code can log in
+to any server those keys open, not just the one you meant. To limit the
+exposure:
+
+- Point `SSH_AUTH_SOCK` at a separate agent holding only a read-only deploy key,
+  or add keys with `ssh-add -c` to confirm each use.
+- Put the SSH mount only on the instructions that fetch private sources.
+
+Whatever those instructions download or write is still saved in the image, so
+do not write credentials to its filesystem. The agent is never forwarded to the
+running sandbox.
+
+Launchers without this feature ignore `build.ssh_agent` and reject
+`--ssh-agent`, so update the launcher before relying on it.
+
+## GitHub token in builds
+
+A Containerfile that fetches private GitHub repositories over HTTPS can use the
+host's GitHub CLI login instead of an SSH agent. It is never automatic; ask for
+it on the build:
+
+```sh
+opencode-container build --github-auth
+opencode-container build --force --github-auth # even if the image exists
+```
+
+When a build is due, the launcher runs `gh auth token --hostname github.com` on
+the host and offers the result to `podman build` as the secret `github_token`.
+Only a `RUN` instruction that mounts the secret can read it:
+
+```dockerfile
+RUN --mount=type=secret,id=github_token \
+    GH_TOKEN="$(cat /run/secrets/github_token)" gh repo clone example/private /src
+```
+
+This example needs `gh` in the build image.
+
+- `--github-auth` does not need `build.ssh_agent`. If the project sets it, the SSH
+  agent is still neither checked nor forwarded for that build.
+- If the GitHub CLI is missing, is not logged in, or prints anything but one
+  token, the build is refused. The launcher never falls back to the SSH agent
+  or another credential, and its messages leave out what the CLI printed.
+- When the image exists and nothing is built, the CLI is not run.
+- `gh` chooses the token its usual way, so a `GH_TOKEN` or `GITHUB_TOKEN` in
+  your environment takes the place of the stored login.
+- A changed token does not invalidate cached layers.
+
+### Choosing the GitHub CLI
+
+Set `OPENCODE_CONTAINER_GH` in the host environment to use another executable,
+such as a wrapper that selects an account:
+
+```sh
+OPENCODE_CONTAINER_GH=./tools/gh-wrapper opencode-container build --github-auth
+```
+
+A value containing a slash is a path, and a relative one starts at the directory
+where you run the launcher, not the build context. A value without a slash is
+looked up on `PATH`. Unset or empty means `gh`. The launcher runs the executable
+directly, from that same directory, with the arguments
+`auth token --hostname github.com`. It must print only the token on stdout. The
+value is not a command line: no shell reads it and it cannot carry arguments. If
+it does not name an executable, the build is refused rather than using `gh`.
+
+**The override runs on the host, outside the sandbox, as you.** A wrapper inside
+the workspace can be edited by a sandbox session, so review it before each use
+or keep it outside every mounted directory.
+
+### What the build can do with the token
+
+**Use `--github-auth` only with a Containerfile you trust.** Unlike an SSH agent,
+which only signs, a mounted secret is the token itself. Any code that a mounting
+`RUN` instruction executes, including dependency install scripts, can copy it
+and use it after the build, with all the access your login has. To limit the
+exposure:
+
+- Prefer a fine-grained, read-only, short-lived token for the repositories the
+  build needs.
+- Mount the secret only on the instructions that fetch private sources.
+- Do not print the token, store it in a file, or put it in a remote URL: Git
+  saves the URL in `.git/config`, and the image keeps it.
+
+The launcher passes the token only through the environment of the `podman build`
+process, never in arguments, launcher files, or the running sandbox. Podman
+handles it from there.
+
+### Local Podman only
+
+A remote Podman client writes build secrets to a temporary file in the build
+context and sends them to the server. `--github-auth` therefore needs a local
+engine. When a build is due, the launcher asks
+`podman info --format '{{.Host.ServiceIsRemote}}'` before it runs the GitHub CLI,
+and refuses the build unless the answer is exactly `false`:
+
+```text
+opencode-container: --github-auth: Podman is using a remote service, which would receive the token; use a local Podman engine (check CONTAINER_HOST, CONTAINER_CONNECTION and containers.conf)
+```
+
+Podman counts as remote when it is `podman-remote`, when `CONTAINER_HOST` or
+`CONTAINER_CONNECTION` is set, or when `containers.conf` sets `remote = true`,
+even if the service is on the same machine. If `podman info` fails or answers
+anything else, the build is refused too. The launcher then runs the build with
+`podman --remote=false`. Builds without `--github-auth` are not checked and can
+use a remote engine.
 
 ## Local mounts overlay
 

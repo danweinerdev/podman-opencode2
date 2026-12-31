@@ -3,9 +3,11 @@ package image
 import (
 	"bytes"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -126,7 +128,8 @@ case "$1 $2" in
   "image exists") [ "$IMG_EXISTS" = 1 ]; exit $?;;
   "image inspect") [ -n "$DIGEST" ] || exit 1; echo "$DIGEST"; exit 0;;
 esac
-[ "$1" = build ] && { printf '%s\n' "$@" > "` + dir + `/build.log"; exit "${BUILD_RC:-0}"; }
+[ "$1" = info ] && { echo false; exit 0; }
+[ "$1" = build ] || [ "$1 $2" = "--remote=false build" ] && { printf '%s\n' "$@" > "` + dir + `/build.log"; exit "${BUILD_RC:-0}"; }
 exit 99
 `
 	id := "#!/bin/sh\ncase \"$1\" in -u) echo 1000;; -g) echo 1001;; -un) echo tester;; esac\n"
@@ -218,5 +221,111 @@ func TestEnsure(t *testing.T) {
 	opts.Build = missing
 	if _, err := Ensure(opts); errText(err) != "containerfile not found: "+root+"/nope" {
 		t.Errorf("missing containerfile: %v", err)
+	}
+}
+
+func TestParseBuildSSHAgent(t *testing.T) {
+	for text, want := range map[string]bool{
+		`{}`:                              false,
+		`{"build": {}}`:                   false,
+		`{"build": {"ssh_agent": null}}`:  false,
+		`{"build": {"ssh_agent": false}}`: false,
+		`{"build": {"ssh_agent": true}}`:  true,
+	} {
+		if got := ParseBuild(parse(t, text), "/r").SSHAgent; got != want {
+			t.Errorf("%s: SSHAgent = %v, want %v", text, got, want)
+		}
+	}
+}
+
+// TestEnsureSSHAgentSocket covers which SSH_AUTH_SOCK values an authorized
+// SSH build accepts, and that a refusal reaches no build and never prints the
+// value.
+func TestEnsureSSHAgentSocket(t *testing.T) {
+	podman, dir := mockPodman(t)
+	captureUI(t)
+	t.Setenv("IMG_EXISTS", "0")
+	root := t.TempDir()
+	if err := os.WriteFile(root+"/Containerfile", []byte("FROM scratch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(root, "agent.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	link := filepath.Join(root, "agent-link.sock")
+	if err := os.Symlink(socket, link); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Podman: podman, Image: "img:1", Tags: []string{"img:1"},
+		SSHAgent: true, Build: ParseBuild(parse(t, `{"build": {"ssh_agent": true}}`), root)}
+	buildLog := filepath.Join(dir, "build.log")
+
+	for _, value := range []string{socket, link} {
+		_ = os.Remove(buildLog)
+		t.Setenv("SSH_AUTH_SOCK", value)
+		if built, err := Ensure(opts); !built || err != nil {
+			t.Fatalf("SSH_AUTH_SOCK=%s: built %v, %v", value, built, err)
+		}
+		log, _ := os.ReadFile(buildLog)
+		if strings.Count(string(log), "--ssh\ndefault\n") != 1 {
+			t.Errorf("SSH_AUTH_SOCK=%s: build argv lacks one --ssh default:\n%s", value, log)
+		}
+		if strings.Contains(string(log), value) {
+			t.Errorf("build argv carries the socket path:\n%s", log)
+		}
+	}
+
+	for value, want := range map[string]string{
+		"":                      "--ssh-agent: SSH_AUTH_SOCK is not set",
+		root + "/missing":       "--ssh-agent: SSH_AUTH_SOCK does not name an accessible socket",
+		root + "/Containerfile": "--ssh-agent: SSH_AUTH_SOCK is not a socket",
+		root:                    "--ssh-agent: SSH_AUTH_SOCK is not a socket",
+	} {
+		_ = os.Remove(buildLog)
+		t.Setenv("SSH_AUTH_SOCK", value)
+		built, err := Ensure(opts)
+		if built || !strings.HasPrefix(errText(err), want) {
+			t.Errorf("SSH_AUTH_SOCK=%q: built %v, %v; want %q", value, built, err, want)
+		}
+		if value != "" && strings.Contains(errText(err), value) {
+			t.Errorf("refusal prints the SSH_AUTH_SOCK value: %v", err)
+		}
+		if _, err := os.Stat(buildLog); err == nil {
+			t.Errorf("SSH_AUTH_SOCK=%q: podman build ran", value)
+		}
+	}
+}
+
+// TestEnsureGitHubAuthEnvironment: the token is in podman build's environment
+// only; the launcher's own, which every later child inherits, never holds it.
+func TestEnsureGitHubAuthEnvironment(t *testing.T) {
+	podman, dir := mockPodman(t)
+	captureUI(t)
+	t.Setenv("IMG_EXISTS", "0")
+	t.Setenv("OPENCODE_CONTAINER_GH", "")
+	root := t.TempDir()
+	for path, body := range map[string]string{
+		root + "/Containerfile": "FROM scratch\n",
+		dir + "/gh":             "#!/bin/sh\necho gho_unit\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := os.Environ()
+	built, err := Ensure(Options{Podman: podman, Image: "img:1", Tags: []string{"img:1"},
+		Build: ParseBuild(parse(t, `{"build": {}}`), root), GitHubAuth: true, InvocationRoot: root})
+	if !built || err != nil {
+		t.Fatalf("built %v, %v", built, err)
+	}
+	log, _ := os.ReadFile(dir + "/build.log")
+	if !strings.Contains(string(log), "--secret\nid=github_token,env=OPENCODE_CONTAINER_BUILD_GITHUB_TOKEN\n") {
+		t.Errorf("build argv:\n%s", log)
+	}
+	if !slices.Equal(before, os.Environ()) {
+		t.Error("the launcher's environment changed")
 	}
 }

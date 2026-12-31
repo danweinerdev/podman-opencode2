@@ -38,6 +38,10 @@ type Command struct {
 	Image string
 	// Force is build --force.
 	Force bool
+	// SSHAgent is build --ssh-agent. It is never set with GitHubAuth.
+	SSHAgent bool
+	// GitHubAuth is build --github-auth.
+	GitHubAuth bool
 	// CommandArgs is everything run was given after its options, verbatim;
 	// pflag has already dropped one leading "--". Empty means the configured
 	// default.
@@ -181,15 +185,35 @@ func newBuild(cmd *Command) *cobra.Command {
 		Long: strings.Join([]string{
 			"Build the configured image without running a container. It needs a build",
 			"block in the sandbox config; --force rebuilds even when the image exists.",
+			"",
+			"--ssh-agent lets this build use the host's SSH agent. The sandbox config must",
+			"also set build.ssh_agent; neither is enough alone, and no other command",
+			"forwards the agent. Only RUN instructions with an SSH mount can reach it; use",
+			"it only with a Containerfile you trust.",
+			"",
+			"--github-auth offers the build the github.com token of the host's GitHub CLI",
+			"as the build secret github_token, in place of the SSH agent. Only RUN",
+			"instructions that mount that secret can read it; use it only with a",
+			"Containerfile you trust. It needs a local Podman engine, not a remote one.",
+			"The CLI is gh on PATH, or the executable the",
+			"OPENCODE_CONTAINER_GH environment variable names; a relative path starts at",
+			"the current directory. See docs/SANDBOX.md.",
 		}, "\n"),
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, args []string) error {
+			if cmd.SSHAgent && cmd.GitHubAuth {
+				return usage("--ssh-agent and --github-auth cannot be used together")
+			}
 			cmd.Subcommand = Build
 			return nil
 		},
 	}
 	build.Flags().StringVar(&cmd.Image, "image", "", imageFlagText)
 	build.Flags().BoolVar(&cmd.Force, "force", false, "build even if the image already exists")
+	build.Flags().BoolVar(&cmd.SSHAgent, "ssh-agent", false,
+		"let this build use the host's SSH agent (needs build.ssh_agent: true)")
+	build.Flags().BoolVar(&cmd.GitHubAuth, "github-auth", false,
+		"offer the host GitHub CLI's github.com token to the build as the secret github_token")
 	return build
 }
 

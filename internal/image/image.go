@@ -35,6 +35,7 @@ type Build struct {
 	Containerfile string
 	Context       string
 	Args          map[string]string
+	SSHAgent      bool // the workspace opts in to SSH agent builds; Options.SSHAgent authorizes one
 }
 
 // ParseBuild reads the build block. An absent or null block is no block;
@@ -46,6 +47,7 @@ func ParseBuild(cfg *config.Config, invocationRoot string) *Build {
 	if block != nil {
 		b.Configured = true
 		b.Args = block.Args
+		b.SSHAgent = block.SSHAgent != nil && *block.SSHAgent
 	}
 	containerfile := "Containerfile"
 	context := ""
@@ -93,12 +95,64 @@ func ResolveFQN(fqn, context string) (string, []string, error) {
 	return image, []string{image, fqn + ":latest"}, nil
 }
 
+// errSSHNotAuthorized refuses a due build whose workspace opts in to the SSH
+// agent when the user has not chosen a credential for it. The config and the
+// Containerfile are workspace content, so they cannot forward the agent alone.
+var errSSHNotAuthorized = errors.New("the image needs building and build.ssh_agent is true, but the SSH agent " +
+	"is only forwarded when you authorize it: run opencode-container build --ssh-agent, or use a GitHub token " +
+	"with opencode-container build --github-auth (repeat any --image or --force)")
+
+// checkSSHAgent refuses an authorized SSH build when
+// SSH_AUTH_SOCK, the variable podman's --ssh default reads, names no socket.
+// It checks the node type, not that an agent answers. The refusals leave the
+// variable's value out.
+func checkSSHAgent() error {
+	const prefix = "--ssh-agent: SSH_AUTH_SOCK "
+	const hint = "; start an SSH agent and retry"
+	socket := host.Getenv("SSH_AUTH_SOCK")
+	if socket == "" {
+		return errors.New(prefix + "is not set" + hint)
+	}
+	info, err := os.Stat(socket)
+	if err != nil {
+		return errors.New(prefix + "does not name an accessible socket" + hint)
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return errors.New(prefix + "is not a socket" + hint)
+	}
+	return nil
+}
+
+// The build secret GitHubAuth offers: the id a Containerfile mounts, and the
+// variable that carries the token to podman build, in that process's
+// environment only. OPENCODE_* names are reserved, so no config forwards it.
+const (
+	githubSecretID  = "github_token"
+	githubSecretVar = "OPENCODE_CONTAINER_BUILD_GITHUB_TOKEN"
+)
+
+// githubToken gets the github.com token from the host's GitHub CLI, once
+// podman is known to be local.
+func githubToken(podman *host.Podman, invocationRoot string) (string, error) {
+	if err := podman.RequireLocalForGitHubAuth(); err != nil {
+		return "", err
+	}
+	cli, err := host.GitHubCLI(invocationRoot)
+	if err != nil {
+		return "", err
+	}
+	return host.GitHubToken(cli)
+}
+
 // Options describe one image resolution.
 type Options struct {
 	Podman         *host.Podman
 	Image          string   // the image to run
 	Tags           []string // every tag a build applies
 	Force          bool
+	SSHAgent       bool   // the user authorizes the SSH agent for this build
+	GitHubAuth     bool   // offer the GitHub CLI's token to the build, not the SSH agent
+	InvocationRoot string // where the launcher was run
 	Build          *Build
 	LocalProviders *host.LocalProviders // nil without a catalog
 }
@@ -107,6 +161,9 @@ type Options struct {
 // different provider-catalog digest, and reports whether it built. A failed
 // podman build is a *ui.ExitStatus carrying its status.
 func Ensure(o Options) (bool, error) {
+	if o.SSHAgent && !o.Build.SSHAgent {
+		return false, errors.New("--ssh-agent needs build.ssh_agent to be true in " + config.FileName)
+	}
 	exists := o.Podman.Quiet("image", "exists", o.Image)
 	digest := "absent"
 	if o.LocalProviders != nil {
@@ -135,6 +192,20 @@ func Ensure(o Options) (bool, error) {
 	if info, err := os.Stat(o.Build.Containerfile); err != nil || !info.Mode().IsRegular() {
 		return false, errors.New("containerfile not found: " + o.Build.Containerfile)
 	}
+	// One credential at most, and no fallback from one to the other.
+	var token string
+	var err error
+	switch {
+	case o.GitHubAuth:
+		token, err = githubToken(o.Podman, o.InvocationRoot)
+	case o.SSHAgent:
+		err = checkSSHAgent()
+	case o.Build.SSHAgent:
+		err = errSSHNotAuthorized
+	}
+	if err != nil {
+		return false, err
+	}
 	var ids [3]string
 	for i, flag := range []string{"-u", "-g", "-un"} {
 		id, err := host.ID(flag)
@@ -155,15 +226,30 @@ func Ensure(o Options) (bool, error) {
 		"--build-arg", "LOCAL_PROVIDERS_SHA256="+digest,
 		"--label", policy.LocalProvidersLabel+"="+digest,
 	)
+	switch {
+	case o.GitHubAuth:
+		flags = append(flags, "--secret", "id="+githubSecretID+",env="+githubSecretVar)
+	case o.SSHAgent:
+		flags = append(flags, "--ssh", "default")
+	}
 	for _, tag := range o.Tags {
 		flags = append(flags, "-t", tag)
 	}
 	ui.Status("building " + strings.Join(o.Tags, " ") + " (containerfile " + o.Build.Containerfile +
 		", context " + o.Build.Context + ")")
 	argv := append([]string{"build"}, flags...)
+	if o.GitHubAuth {
+		// Hold the build to the engine just checked. This overrides podman's
+		// remote environment variables only, so it does not replace the check.
+		argv = append([]string{"--remote=false"}, argv...)
+	}
 	argv = append(argv, "-f", o.Build.Containerfile, o.Build.Context)
 	cmd := exec.Command(o.Podman.Path, argv...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if o.GitHubAuth {
+		// The last entry wins over one the host already had.
+		cmd.Env = append(os.Environ(), githubSecretVar+"="+token)
+	}
 	if code := RunStatus(cmd); code != 0 {
 		return false, &ui.ExitStatus{Code: code}
 	}

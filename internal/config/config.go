@@ -52,11 +52,22 @@ type Config struct {
 }
 
 // Build is the build block: which Containerfile and context build the image,
-// and the string-valued --build-arg settings.
+// the string-valued --build-arg settings, and whether the workspace opts in to
+// SSH agent builds, which the user must also authorize with build --ssh-agent.
 type Build struct {
 	Containerfile *string `json:"containerfile"`
 	Context       *string `json:"context"`
 	Args          argMap  `json:"args"`
+	SSHAgent      *bool   `json:"ssh_agent"`
+}
+
+// UnmarshalJSON decodes a build block. encoding/json decodes a repeated
+// "build" into the value the earlier one left, so ssh_agent is cleared first:
+// a last block without it means the default, off.
+func (b *Build) UnmarshalJSON(data []byte) error {
+	type fields Build // without this method
+	b.SSHAgent = nil
+	return json.Unmarshal(data, (*fields)(b))
 }
 
 // argMap is build.args: --build-arg names and values. A wrong type is refused

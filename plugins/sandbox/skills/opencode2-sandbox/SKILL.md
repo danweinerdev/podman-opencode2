@@ -65,6 +65,25 @@ the launcher from the host workspace root.
 - `image` is optional and defaults to `opencode2:latest`.
 - `build` is optional. `containerfile` and `context` resolve from the host
   workspace; `args` are passed as Podman build arguments.
+- `build.ssh_agent` defaults to `false`. Set it to `true` only when the user asks
+  for it and the Containerfile has a `RUN --mount=type=ssh` instruction. It is an
+  opt-in, not an authorization: the user must also run
+  `opencode-container build --ssh-agent` on the host. Whenever a build is due,
+  every other command, a plain `build` included, refuses instead of forwarding
+  the agent. After setting it, tell the user to:
+  1. update the host launcher if `opencode-container build --help` does not list
+     `--ssh-agent`, because older launchers silently ignore the setting;
+  2. review the Containerfile, the config, and any scripts the build runs,
+     because code in an SSH-mounted instruction can sign with every key the
+     agent holds;
+  3. run `opencode-container build --ssh-agent` (with `--force` if the image
+     exists), then launch normally.
+- `opencode-container build --github-auth` is the alternative for GitHub over
+  HTTPS. It needs no config setting and cannot be combined with `--ssh-agent`. It
+  offers the host GitHub CLI's token to `RUN` instructions that mount the secret
+  `github_token`, and needs a local Podman engine. The same review applies: that
+  code can copy the token. Never copy a token or private key into the workspace,
+  `args`, or the Containerfile instead.
 - `workspace` defaults to the host workspace root. In every mode it is mounted
   at its canonical host path, which is also the working directory.
 - When the workspace's `.git` is a file, the launcher validates its `gitdir`

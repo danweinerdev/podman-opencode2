@@ -132,6 +132,8 @@ func TestWrongTypes(t *testing.T) {
 		`{"build": {"containerfile": 1}}`:          "build.containerfile must be a string",
 		`{"build": {"context": ["x"]}}`:            "build.context must be a string",
 		`{"build": {"args": {"Z": 1}}}`:            "build.args.Z must be a string",
+		`{"build": {"ssh_agent": "true"}}`:         "build.ssh_agent must be a boolean",
+		`{"build": {"ssh_agent": 1}}`:              "build.ssh_agent must be a boolean",
 	}
 	for text, wantErr := range cases {
 		if got := parseErr(t, text); got != wantErr {
