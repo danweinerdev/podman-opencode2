@@ -110,6 +110,8 @@ credentials out of it; see [credentials](CREDENTIALS.md).
 | `opencode-container shell` | Open Bash |
 | `opencode-container build` | Build the configured image if needed |
 | `opencode-container build --force` | Rebuild the configured image |
+| `opencode-container build --ssh-agent` | Build with your SSH agent, if the project sets `build.ssh_agent`; see [SSH agent in builds](SANDBOX.md#ssh-agent-in-builds) |
+| `opencode-container build --github-auth` | Build with your GitHub CLI token; see [GitHub token in builds](SANDBOX.md#github-token-in-builds) |
 | `opencode-container secrets add NAME` | Save a provider key and enable it for this project |
 | `opencode-container secrets remove NAME` | Delete a provider key and remove this project's selection |
 

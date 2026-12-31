@@ -26,7 +26,7 @@ import (
 )
 
 var (
-	mockBin      string // podman, id, git, getsubids and opencode-container
+	mockBin      string // podman, id, git, getsubids, gh and opencode-container
 	launcherPath string // the built launcher
 	testExec     string // this test binary, the mock implementations
 	packageDir   string
@@ -36,7 +36,7 @@ var (
 // mockNames are the basenames that turn this test binary into a mock tool.
 var mockNames = map[string]bool{
 	"podman": true, "id": true, "git": true, "getsubids": true,
-	"opencode2": true, "opencode": true,
+	"opencode2": true, "opencode": true, "gh": true,
 }
 
 func TestMain(m *testing.M) {
@@ -87,7 +87,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "contract tests: building the mocks:", err)
 		os.Exit(1)
 	}
-	for _, name := range []string{"podman", "id", "git", "getsubids"} {
+	for _, name := range []string{"podman", "id", "git", "getsubids", "gh"} {
 		if err := os.Symlink(testExec, filepath.Join(mockBin, name)); err != nil {
 			fmt.Fprintln(os.Stderr, "contract tests:", err)
 			os.Exit(1)
@@ -173,6 +173,13 @@ func runMock(name string) int {
 			return 0
 		}
 		return delegate("/usr/bin/git", args)
+	case "gh":
+		cwd, _ := os.Getwd()
+		encoded, _ := json.Marshal(append([]string{cwd}, args...))
+		appendLine(os.Getenv("GH_LOG"), string(encoded))
+		_, _ = os.Stdout.WriteString(os.Getenv("FAKE_GH_STDOUT"))
+		_, _ = os.Stderr.WriteString(os.Getenv("FAKE_GH_STDERR"))
+		return atoiOr(envDefault("FAKE_GH_RC", "0"), 0)
 	case "opencode2", "opencode":
 		appendLine(os.Getenv("HOST_CLI_LOG"), strings.Join(args, " "))
 		if len(args) == 2 && args[0] == "auth" && args[1] == "export" {
@@ -280,8 +287,22 @@ func mockPodman(args []string) int {
 	if len(args) > 0 && args[0] == "run" {
 		return mockPodmanRun(args)
 	}
-	if len(args) > 0 && args[0] == "build" {
+	if len(args) > 0 && args[0] == "info" {
+		appendLine(os.Getenv("PODMAN_INFO_LOG"), strings.Join(args, " "))
+		_, _ = os.Stdout.WriteString(envDefault("PODMAN_INFO_STDOUT", "false\n"))
+		_, _ = os.Stderr.WriteString(os.Getenv("PODMAN_INFO_STDERR"))
+		return atoiOr(envDefault("PODMAN_INFO_RC", "0"), 0)
+	}
+	if len(args) > 0 && args[0] == "build" || len(args) > 1 && args[0] == "--remote=false" && args[1] == "build" {
 		writeLines(os.Getenv("BUILD_ARGV_LOG"), args)
+		if index := argvIndex(args, "--secret"); index >= 0 && index+1 < len(args) {
+			// What podman would mount: the value of the variable env= names.
+			_, name, _ := strings.Cut(args[index+1], "env=")
+			if err := os.WriteFile(os.Getenv("BUILD_SECRET_LOG"), []byte(os.Getenv(name)), 0o600); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+		}
 		if ready := os.Getenv("PODMAN_BUILD_HOLD"); ready != "" {
 			return holdUntilSignalled(ready)
 		}
@@ -493,6 +514,9 @@ type suite struct {
 	agentEnvLog        string
 	agentEnvMetaLog    string
 	buildArgvLog       string
+	buildSecretLog     string
+	ghLog              string
+	infoLog            string
 	secretLog          string
 	secretValueLog     string
 	authImportStdinLog string
@@ -519,6 +543,9 @@ func newSuite(t *testing.T) *suite {
 		agentEnvLog:        filepath.Join(resolved, "agent-env.bin"),
 		agentEnvMetaLog:    filepath.Join(resolved, "agent-env.meta"),
 		buildArgvLog:       filepath.Join(resolved, "build-argv.log"),
+		buildSecretLog:     filepath.Join(resolved, "build-secret"),
+		ghLog:              filepath.Join(resolved, "gh.log"),
+		infoLog:            filepath.Join(resolved, "podman-info.log"),
 		secretLog:          filepath.Join(resolved, "secret.log"),
 		secretValueLog:     filepath.Join(resolved, "secret-value"),
 		authImportStdinLog: filepath.Join(resolved, "auth-import.stdin"),
@@ -646,7 +673,11 @@ func (s *suite) baseEnv(extra map[string]string) []string {
 		"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "GROQ_API_KEY",
 		"GOOGLE_API_KEY", "GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "MISTRAL_API_KEY",
 		"XAI_API_KEY", "OPENROUTER_API_KEY", "PERPLEXITY_API_KEY", "COHERE_API_KEY",
-		"TOGETHER_API_KEY", "AZURE_OPENAI_API_KEY", "EMPTY_FORWARD",
+		"TOGETHER_API_KEY", "AZURE_OPENAI_API_KEY", "EMPTY_FORWARD", "SSH_AUTH_SOCK",
+		"PODMAN_INFO_LOG", "PODMAN_INFO_STDOUT", "PODMAN_INFO_STDERR", "PODMAN_INFO_RC",
+		"CONTAINER_HOST", "CONTAINER_CONNECTION",
+		"BUILD_SECRET_LOG", "GH_LOG", "FAKE_GH_STDOUT", "FAKE_GH_STDERR", "FAKE_GH_RC", "OPENCODE_CONTAINER_GH",
+		"OPENCODE_CONTAINER_BUILD_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
 	}
 	env := map[string]string{}
 	for _, entry := range os.Environ() {
@@ -664,6 +695,9 @@ func (s *suite) baseEnv(extra map[string]string) []string {
 	env["AGENT_ENV_LOG"] = s.agentEnvLog
 	env["AGENT_ENV_META_LOG"] = s.agentEnvMetaLog
 	env["BUILD_ARGV_LOG"] = s.buildArgvLog
+	env["BUILD_SECRET_LOG"] = s.buildSecretLog
+	env["GH_LOG"] = s.ghLog
+	env["PODMAN_INFO_LOG"] = s.infoLog
 	env["SECRET_LOG"] = s.secretLog
 	env["SECRET_VALUE_LOG"] = s.secretValueLog
 	env["AUTH_IMPORT_STDIN_LOG"] = s.authImportStdinLog

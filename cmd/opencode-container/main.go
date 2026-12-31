@@ -122,6 +122,9 @@ func launch(args []string) int {
 		Image:          img,
 		Tags:           tags,
 		Force:          cmd.Force,
+		SSHAgent:       cmd.SSHAgent,
+		GitHubAuth:     cmd.GitHubAuth,
+		InvocationRoot: invocationRoot,
 		Build:          build,
 		LocalProviders: localProviders,
 	})

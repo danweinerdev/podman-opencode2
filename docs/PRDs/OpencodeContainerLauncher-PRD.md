@@ -37,7 +37,7 @@ What the sandbox does at runtime is described in docs/SANDBOX.md, docs/SETUP.md,
 
 ### Non-Goals
 
-- Changing the sandbox policy, the config schema or the image contents. The launcher implements the policy the docs describe.
+- Changing the sandbox policy, the config schema or the image contents beyond the build-only authentication options below. The launcher implements the policy the docs describe.
 - Removing Python from the runtime image. The image's own `python3` and `PyYAML` serve agents inside the container, not the launcher.
 - Prebuilt release binaries. `go install` and `make launcher` are the supported ways to get it.
 - Windows and macOS hosts. The launcher targets Linux with rootless Podman.
@@ -92,11 +92,20 @@ internal/smoke/                live nested-Podman smoke test, behind the `smoke`
 - `run [CMD...]` runs `CMD` in place of the configured command. Everything after the first command token belongs to the command, including tokens that look like flags. One leading `--` is dropped.
 - `shell` runs `bash -l`.
 - `build [--force]` builds the image if missing, or always with `--force`. A build that is due needs a `build` block. When nothing is due, it prints that the image already exists and exits 0.
+- `--ssh-agent` without the opt-in is refused even when nothing needs building.
+- Combining `--ssh-agent` and `--github-auth` is a usage error (exit 2).
+- `opencode-container build --github-auth` uses the host's authenticated GitHub CLI to supply a temporary Podman build secret instead of forwarding the SSH agent. The credential is available only to build instructions explicitly requesting it. It is never written into image layers, build arguments, logs or the running sandbox. Authentication failure stops the build without silently selecting another credential source.
+- `OPENCODE_CONTAINER_GH` selects the host GitHub CLI executable for builds using `--github-auth`. It defaults to `gh` on `PATH`. Relative paths resolve from the launcher's invocation directory. The executable is invoked directly, without shell evaluation. Neither the override nor its credentials are forwarded to the running sandbox.
+- `--github-auth` requires a local Podman engine. If Podman is remote or the launcher cannot confirm it is local, the build is refused before requesting a GitHub credential. Other builds are unaffected.
 - `run`, `shell` and `build` accept `--image FQN`. This is a fully qualified name without a tag, and `registry:port/name` is allowed. The build context must be a git repository with at least one commit. The image is tagged `<FQN>:<sha8>` and `<FQN>:latest`, and the hash-pinned reference is the one built or run.
 - `secrets add NAME [--in FILE|-]` creates the Podman secret and lists it in the workspace's `provider_secrets`, creating the config file if it doesn't exist. The value comes from `--in FILE`, from stdin (`--in -`), or from a no-echo terminal prompt. It is never placed in argv.
 - `secrets remove NAME` deletes the secret and its opt-in.
 
 ### Sandbox config
+
+The optional `build.ssh_agent` boolean defaults to `false`. SSH agent forwarding requires both `build.ssh_agent: true` and explicit host authorization through `build --ssh-agent`. Automatic builds never forward the agent. If authentication is required, the launcher directs the user to perform an explicit authenticated build.
+
+When authorized, the launcher forwards the host SSH agent to Podman during image builds using `--ssh default`. A requested SSH build fails clearly if the agent socket is unavailable. The agent is available only to build instructions explicitly requesting an SSH mount. No private keys are copied into the image, and the agent is not forwarded to the running sandbox.
 
 The schema, defaults and refusals are those in docs/SANDBOX.md § Settings reference. Every JSON file the launcher reads (the sandbox config, the local overlay, global `aid.json`, the local providers catalog) goes through the standard JSON decoder into typed structures that mirror its schema. A file must be UTF-8 holding one top-level object with no trailing data. A BOM, `NaN` or `Infinity` is refused with `invalid <label>: <path>`, and when a key is repeated, the last value wins. A setting that is `null` or absent takes its default. `command` keeps empty-string arguments, and a `null` inside it is a wrong type. A value of the wrong type is refused, and the refusal names the setting and the type it must be. `false` is accepted only where the schema gives it a meaning (`containers`, and the boolean settings). Unknown keys are ignored in the sandbox config and refused in the overlay. A missing config produces a warning, and the launcher runs the baked defaults against the current directory.
 
